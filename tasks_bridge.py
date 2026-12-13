@@ -7,6 +7,9 @@ import datetime
 import json
 import os
 import re
+import shutil
+import sqlite3
+import subprocess
 import sys
 import tempfile
 import urllib.error
@@ -435,6 +438,215 @@ def cancel_queued_agent_job(uid: str) -> None:
         atomic_write(qpath, dumped)
 
 
+def _hermes_dir() -> Path:
+    return Path.home() / ".hermes"
+
+
+def _parse_iso_epoch(raw: str | None) -> int:
+    if not raw:
+        return 0
+    try:
+        dt = datetime.datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        return int(dt.timestamp())
+    except Exception:
+        return 0
+
+
+def _short_model(model: str | None) -> str:
+    s = str(model or "").strip()
+    if not s:
+        return ""
+    if "/" in s:
+        s = s.rsplit("/", 1)[-1]
+    s = re.sub(r"-(?:1017|0813|0902|2512|2603|latest)$", "", s, flags=re.IGNORECASE)
+    return s
+
+
+def read_agent_runtime(agent_uids: set[str]) -> tuple[dict, dict[str, dict]]:
+    """Read live Hermes drain schedule, truth/queue/inbox.yml status, and active/recent sessions (stdlib-only)."""
+    meta = {
+        "nextDrainEpoch": 0,
+        "drainIntervalSec": 180,
+        "drainJobId": "",
+        "activeSessionId": "",
+        "activeSteps": 0,
+        "activeModel": "",
+        "hasQueued": False,
+        "hasRunning": False,
+    }
+    by_uid: dict[str, dict] = {}
+    hdir = _hermes_dir()
+
+    # 1. Next drain timestamp from ~/.hermes/cron/jobs.json
+    jobs_file = hdir / "cron" / "jobs.json"
+    if jobs_file.is_file():
+        try:
+            jdata = json.loads(jobs_file.read_text(encoding="utf-8"))
+            jobs = jdata.get("jobs") if isinstance(jdata, dict) else (jdata if isinstance(jdata, list) else [])
+            for job in jobs or []:
+                if not isinstance(job, dict):
+                    continue
+                if job.get("name") == "truth-queue-drain" or job.get("id") == "85d17550c1e6":
+                    meta["drainJobId"] = str(job.get("id") or "")
+                    meta["nextDrainEpoch"] = _parse_iso_epoch(job.get("next_run_at"))
+                    sched = job.get("schedule") or {}
+                    mins = sched.get("minutes")
+                    if isinstance(mins, (int, float)) and mins > 0:
+                        meta["drainIntervalSec"] = int(mins * 60)
+                    break
+        except Exception:
+            pass
+
+    # 2. Live queue states from ~/truth/queue/inbox.yml
+    qpath = _queue_path()
+    if qpath and qpath.is_file():
+        try:
+            raw_q = qpath.read_text(encoding="utf-8")
+            items = []
+            try:
+                import yaml
+                parsed = yaml.safe_load(raw_q) or {}
+                items = parsed.get("inbox") or []
+            except Exception:
+                # Minimal stdlib fallback when PyYAML is not installed
+                cur: dict[str, str] = {}
+                for line in raw_q.splitlines():
+                    if line.startswith("- id:"):
+                        if cur:
+                            items.append(cur)
+                        cur = {"id": line.split(":", 1)[1].strip().strip("'\"")}
+                    elif cur and ":" in line:
+                        k, v = line.strip().split(":", 1)
+                        if k in ("status", "task_uid", "started", "needs_host"):
+                            cur[k] = v.strip().strip("'\"")
+                if cur:
+                    items.append(cur)
+
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                if it.get("needs_host") and it.get("needs_host") != "linux-laptop":
+                    continue
+                st = str(it.get("status") or "").strip().lower()
+                tuid = str(it.get("task_uid") or "").strip()
+                if st == "queued":
+                    meta["hasQueued"] = True
+                elif st == "running":
+                    meta["hasRunning"] = True
+                if tuid:
+                    by_uid[tuid] = {
+                        "queueStatus": st,
+                        "startedAt": str(it.get("started") or ""),
+                        "jobId": str(it.get("id") or ""),
+                        "sessionId": "",
+                        "steps": 0,
+                        "model": "",
+                    }
+        except Exception:
+            pass
+
+    # 3. Live + recent cron sessions from ~/.hermes/state.db (read-only)
+    db_file = hdir / "state.db"
+    if db_file.is_file():
+        conn = None
+        try:
+            conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=0.4)
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT id, model, message_count, started_at FROM sessions "
+                "WHERE source = 'cron' AND ended_at IS NULL "
+                "ORDER BY started_at DESC LIMIT 1"
+            )
+            active_row = cur.fetchone()
+            if active_row:
+                meta["activeSessionId"] = str(active_row[0] or "")
+                meta["activeModel"] = _short_model(active_row[1])
+                meta["activeSteps"] = int(active_row[2] or 0)
+
+            lookup_uids = set(agent_uids) | set(by_uid.keys())
+            for uid in lookup_uids:
+                info = by_uid.setdefault(uid, {
+                    "queueStatus": "",
+                    "startedAt": "",
+                    "jobId": "",
+                    "sessionId": "",
+                    "steps": 0,
+                    "model": "",
+                })
+                # If this task is actively running right now and a cron session is live, bind it directly
+                if info["queueStatus"] == "running" and meta["activeSessionId"]:
+                    info["sessionId"] = meta["activeSessionId"]
+                    info["steps"] = meta["activeSteps"]
+                    info["model"] = meta["activeModel"]
+                    continue
+                # Otherwise find the most recent cron session mentioning this task UID
+                cur.execute(
+                    "SELECT s.id, s.model, s.message_count, s.ended_at "
+                    "FROM sessions s "
+                    "WHERE s.source = 'cron' AND EXISTS ("
+                    "  SELECT 1 FROM messages m WHERE m.session_id = s.id AND instr(m.content, ?) > 0"
+                    ") ORDER BY s.started_at DESC LIMIT 1",
+                    (uid,),
+                )
+                row = cur.fetchone()
+                if row:
+                    info["sessionId"] = str(row[0] or "")
+                    info["model"] = _short_model(row[1])
+                    info["steps"] = int(row[2] or 0)
+                    if row[3] is None and not info["queueStatus"]:
+                        info["queueStatus"] = "running"
+                        meta["hasRunning"] = True
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    return meta, by_uid
+
+
+def open_hermes_session(session_id: str) -> dict:
+    sid = str(session_id or "").strip()
+    if not sid or not re.match(r"^[A-Za-z0-9._:-]+$", sid):
+        return {"ok": False, "error": "invalid session id"}
+    uri = f"hermes://open/{sid}"
+    opener = shutil.which("xdg-open")
+    cmd = [opener, uri] if opener else ["hermes-desktop", uri]
+    try:
+        subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return {"ok": True, "uri": uri, "sessionId": sid}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def trigger_drain_now(job_id: str = "85d17550c1e6") -> bool:
+    hermes_bin = Path.home() / ".local" / "bin" / "hermes"
+    exe = str(hermes_bin) if hermes_bin.is_file() else (shutil.which("hermes") or "")
+    if not exe:
+        return False
+    try:
+        subprocess.run(
+            [exe, "cron", "run", job_id],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+        return True
+    except Exception:
+        return False
+
+
 def fetch_all() -> dict:
     base, user, pwd, cols = get_config()
     now_local = datetime.datetime.now()
@@ -445,6 +657,13 @@ def fetch_all() -> dict:
         for t in fetch_collection(base, user, pwd, col):
             t["collection"] = col
             raw_all.append(t)
+
+    agent_uids = {
+        t["uid"]
+        for t in raw_all
+        if agent_state_for(t.get("labels") or []) != ""
+    }
+    agent_meta, agent_by_uid = read_agent_runtime(agent_uids)
 
     summary_by_uid = {t["uid"]: t.get("summary", "") for t in raw_all}
     out_tasks = []
@@ -460,6 +679,25 @@ def fetch_all() -> dict:
         )
         labels = t.get("labels") or []
         desc = t.get("description", "")
+        a_state = agent_state_for(labels)
+        a_status = extract_agent_status(desc)
+        rt = agent_by_uid.get(t["uid"]) or {}
+        q_status = rt.get("queueStatus", "")
+        sess_id = rt.get("sessionId", "")
+        steps = int(rt.get("steps") or 0)
+        model_short = rt.get("model", "")
+
+        # Upgrade stale "W kolejce" line when Hermes has already started working on it
+        if q_status == "running" and (not a_status or a_status.startswith("W kolejce")):
+            if steps > 0 and model_short:
+                a_status = f"Pracuje ({steps} kroków) · {model_short}"
+            elif steps > 0:
+                a_status = f"Pracuje ({steps} kroków)"
+            else:
+                a_status = "Pracuje w sesji Hermesa…"
+        elif q_status == "blocked" and (not a_status or a_status.startswith("W kolejce")):
+            a_status = "Zablokowane — sprawdź sesję"
+
         row = {
             "uid": t["uid"],
             "collection": t["collection"],
@@ -471,8 +709,12 @@ def fetch_all() -> dict:
             "overdue": is_overdue,
             "dueToday": bool(due and due == today),
             "labels": labels,
-            "agentState": agent_state_for(labels),
-            "agentStatus": extract_agent_status(desc),
+            "agentState": a_state,
+            "agentStatus": a_status,
+            "agentQueueStatus": q_status,
+            "agentSessionId": sess_id,
+            "agentSteps": steps,
+            "agentModel": model_short,
             "parentId": pid,
             "parentSummary": summary_by_uid.get(pid, "") if pid else "",
             "completedAt": t.get("completedAt", ""),
@@ -495,6 +737,7 @@ def fetch_all() -> dict:
         "today": today,
         "updatedAt": datetime.datetime.now().strftime("%H:%M"),
         "muted": MUTED_FILE.exists(),
+        "agentMeta": agent_meta,
         "tasks": out_tasks,
         "completed": out_completed[:25],
     }
@@ -551,6 +794,19 @@ def main() -> int:
                 match["status"] = "NEEDS-ACTION"
                 put_task(base, user, pwd, col, match)
             print(json.dumps(fetch_all(), ensure_ascii=False))
+            return 0
+
+        if cmd == "open_session":
+            sid = sys.argv[2] if len(sys.argv) > 2 else ""
+            print(json.dumps(open_hermes_session(sid), ensure_ascii=False))
+            return 0
+
+        if cmd == "drain_now":
+            jid = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else "85d17550c1e6"
+            triggered = trigger_drain_now(jid)
+            out = fetch_all()
+            out["drainTriggered"] = triggered
+            print(json.dumps(out, ensure_ascii=False))
             return 0
 
         if cmd == "agent":

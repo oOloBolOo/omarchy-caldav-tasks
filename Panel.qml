@@ -44,6 +44,30 @@ Panel {
   property string errorText: ""
   property bool loading: false
   property bool muted: false
+  property var agentMeta: ({})
+  property int nowEpoch: Math.floor(Date.now() / 1000)
+
+  readonly property int nextDrainSec: {
+    var nextEp = Number(agentMeta && agentMeta.nextDrainEpoch ? agentMeta.nextDrainEpoch : 0)
+    if (nextEp <= 0) return -1
+    var diff = nextEp - nowEpoch
+    if (diff >= 0) return diff
+    var iv = Number(agentMeta && agentMeta.drainIntervalSec ? agentMeta.drainIntervalSec : 180)
+    if (iv > 0) {
+      var mod = ((-diff) % iv)
+      return mod === 0 ? 0 : (iv - mod)
+    }
+    return 0
+  }
+
+  function formatCountdown(sec) {
+    if (sec < 0) return "—"
+    if (sec <= 2) return "za chwilę…"
+    var m = Math.floor(sec / 60)
+    var s = sec % 60
+    if (m > 0) return m + "m " + (s < 10 ? "0" : "") + s + "s"
+    return s + "s"
+  }
 
   // Filters & view state
   property string scopeFilter: "inbox" // inbox | due | nodate | opportunities | done
@@ -361,6 +385,8 @@ Panel {
         if (Array.isArray(d.tasks)) root.allTasks = d.tasks
         if (Array.isArray(d.completed)) root.completedTasks = d.completed
         if (typeof d.muted === "boolean") root.muted = d.muted
+        if (d.agentMeta && typeof d.agentMeta === "object") root.agentMeta = d.agentMeta
+        root.nowEpoch = Math.floor(Date.now() / 1000)
         if (d.today) root.todayStr = d.today
         if (d.updatedAt) root.updatedAt = d.updatedAt
         root.errorText = ""
@@ -473,6 +499,18 @@ Panel {
     }
     allTasks = next
     runMutation(["/usr/bin/python3", root.bridgePath, "agent", col, uid, turningOn ? "on" : "off"])
+  }
+
+  function openAgentSession(sessionId) {
+    if (!sessionId || sessionId.length === 0) return
+    sessionOpener.command = ["/usr/bin/python3", root.bridgePath, "open_session", sessionId]
+    sessionOpener.running = true
+    root.close()
+  }
+
+  function triggerDrainNow() {
+    var jid = (root.agentMeta && root.agentMeta.drainJobId) ? String(root.agentMeta.drainJobId) : "85d17550c1e6"
+    runMutation(["/usr/bin/python3", root.bridgePath, "drain_now", jid])
   }
 
   function openQuickAdd() {
@@ -643,6 +681,26 @@ Panel {
 
   Process {
     id: muteSaver
+  }
+
+  Process {
+    id: sessionOpener
+  }
+
+  Timer {
+    id: agentTickTimer
+    interval: 1000
+    running: root.opened && root.agentTaskCount > 0
+    repeat: true
+    onTriggered: root.nowEpoch = Math.floor(Date.now() / 1000)
+  }
+
+  Timer {
+    id: agentPollTimer
+    interval: 15000
+    running: root.opened && root.agentTaskCount > 0
+    repeat: true
+    onTriggered: root.syncNow()
   }
 
   IpcHandler {
@@ -1837,6 +1895,119 @@ Panel {
           }
         }
 
+        // Live Agent Drain status & countdown strip (visible whenever any agent task exists)
+        Rectangle {
+          id: drainBanner
+          readonly property bool isRunning: !!(root.agentMeta && root.agentMeta.hasRunning)
+          readonly property bool isQueued: !!(root.agentMeta && root.agentMeta.hasQueued)
+          readonly property string activeSid: (root.agentMeta && root.agentMeta.activeSessionId) ? String(root.agentMeta.activeSessionId) : ""
+          readonly property int activeSteps: Number(root.agentMeta && root.agentMeta.activeSteps ? root.agentMeta.activeSteps : 0)
+          readonly property string activeModel: (root.agentMeta && root.agentMeta.activeModel) ? String(root.agentMeta.activeModel) : ""
+          visible: !root.quickAddOpen && root.agentTaskCount > 0
+          width: parent.width
+          height: drainRow.implicitHeight + Style.space(10)
+          radius: Style.space(7)
+          color: drainBanner.isRunning
+            ? root.withAlpha(Qt.color("#14b8a6"), 0.14)
+            : root.withAlpha(root.foreground, 0.06)
+          border.width: 1
+          border.color: drainBanner.isRunning
+            ? root.withAlpha(Qt.color("#14b8a6"), 0.45)
+            : root.borderCol
+
+          RowLayout {
+            id: drainRow
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: Style.space(8)
+            anchors.rightMargin: Style.space(8)
+            spacing: Style.space(6)
+
+            Rectangle {
+              width: Style.space(7)
+              height: Style.space(7)
+              radius: width / 2
+              color: drainBanner.isRunning ? Qt.color("#14b8a6") : (drainBanner.isQueued ? Qt.color("#f59e0b") : root.dim)
+            }
+
+            Text {
+              Layout.fillWidth: true
+              elide: Text.ElideRight
+              text: {
+                var cd = root.formatCountdown(root.nextDrainSec)
+                if (drainBanner.isRunning) {
+                  var detail = drainBanner.activeSteps > 0 ? (" · " + drainBanner.activeSteps + " kroków") : ""
+                  if (drainBanner.activeModel !== "") detail += " · " + drainBanner.activeModel
+                  return "Agent pracuje" + detail
+                }
+                if (drainBanner.isQueued) {
+                  return "W kolejce · następny drain za " + cd
+                }
+                return "Następny drain za " + cd + " · pytania → Telegram"
+              }
+              color: drainBanner.isRunning ? Qt.color("#14b8a6") : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption - 1
+              font.weight: drainBanner.isRunning ? Font.DemiBold : Font.Normal
+            }
+
+            Rectangle {
+              id: bannerOpenBtn
+              visible: drainBanner.activeSid !== ""
+              width: bannerOpenTxt.implicitWidth + Style.space(10)
+              height: Style.space(20)
+              radius: Style.space(5)
+              color: bannerOpenArea.containsMouse ? root.withAlpha(Qt.color("#14b8a6"), 0.28) : root.withAlpha(Qt.color("#14b8a6"), 0.16)
+              border.width: 1
+              border.color: root.withAlpha(Qt.color("#14b8a6"), 0.55)
+              Text {
+                id: bannerOpenTxt
+                anchors.centerIn: parent
+                text: "Sesja ↗"
+                color: Qt.color("#14b8a6")
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption - 1
+                font.weight: Font.DemiBold
+              }
+              MouseArea {
+                id: bannerOpenArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.openAgentSession(drainBanner.activeSid)
+              }
+            }
+
+            Rectangle {
+              id: drainNowBtn
+              visible: !drainBanner.isRunning && drainBanner.isQueued
+              width: drainNowTxt.implicitWidth + Style.space(10)
+              height: Style.space(20)
+              radius: Style.space(5)
+              color: drainNowArea.containsMouse ? root.withAlpha(Qt.color("#f59e0b"), 0.28) : root.withAlpha(Qt.color("#f59e0b"), 0.15)
+              border.width: 1
+              border.color: root.withAlpha(Qt.color("#f59e0b"), 0.55)
+              Text {
+                id: drainNowTxt
+                anchors.centerIn: parent
+                text: "⚡ Teraz"
+                color: Qt.color("#f59e0b")
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption - 1
+                font.weight: Font.DemiBold
+              }
+              MouseArea {
+                id: drainNowArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.triggerDrainNow()
+              }
+            }
+          }
+        }
+
         // Multi-label filter pills (Click = single, Ctrl+Click = combine multiple!)
         Flow {
           visible: !root.quickAddOpen && root.availableLabels.length > 0 && root.scopeFilter !== "done"
@@ -2225,12 +2396,18 @@ Panel {
                           Text {
                             readonly property string aState: taskWrap.modelData.agentState || ""
                             readonly property string aStatus: taskWrap.modelData.agentStatus || ""
+                            readonly property string aQueue: taskWrap.modelData.agentQueueStatus || ""
                             visible: aState !== "" || aStatus !== ""
                             width: parent.width
                             text: {
-                              if (aState === "working") return "⊙ " + (aStatus || "Agent pracuje…")
+                              if (aState === "working") {
+                                if (aQueue === "queued" && root.nextDrainSec >= 0) {
+                                  return "⊙ W kolejce · drain za " + root.formatCountdown(root.nextDrainSec)
+                                }
+                                return "⊙ " + (aStatus || "Agent pracuje…")
+                              }
                               if (aState === "ready") return "✓ " + (aStatus || "Gotowy szkic — sprawdź")
-                              if (aState === "needs_info") return "? " + (aStatus || "Agent potrzebuje informacji")
+                              if (aState === "needs_info") return "❓ " + (aStatus || "Pytanie — sprawdź sesję / Telegram")
                               return "⊙ " + aStatus
                             }
                             textFormat: Text.PlainText
@@ -2265,6 +2442,41 @@ Panel {
                                 font.pixelSize: Style.font.caption - 1
                               }
                             }
+                          }
+                        }
+
+                        // Direct "Sesja ↗" / "Odpowiedz ↗" pill to open Hermes Desktop on this task's active/recent session
+                        Rectangle {
+                          id: sesPill
+                          readonly property string sid: taskWrap.modelData.agentSessionId || ""
+                          readonly property bool needsInfo: (taskWrap.modelData.agentState || "") === "needs_info"
+                          visible: sesPill.sid !== ""
+                          Layout.alignment: Qt.AlignTop
+                          width: sesPillTxt.implicitWidth + Style.space(10)
+                          height: Style.space(20)
+                          radius: Style.space(5)
+                          color: sesPill.needsInfo
+                            ? (sesBtnArea.containsMouse ? root.withAlpha(Qt.color("#f59e0b"), 0.30) : root.withAlpha(Qt.color("#f59e0b"), 0.18))
+                            : (sesBtnArea.containsMouse ? root.withAlpha(Qt.color("#14b8a6"), 0.28) : root.withAlpha(Qt.color("#14b8a6"), 0.15))
+                          border.width: 1
+                          border.color: sesPill.needsInfo ? Qt.color("#f59e0b") : root.withAlpha(Qt.color("#14b8a6"), 0.65)
+
+                          Text {
+                            id: sesPillTxt
+                            anchors.centerIn: parent
+                            text: sesPill.needsInfo ? "Odpowiedz ↗" : "Sesja ↗"
+                            color: sesPill.needsInfo ? Qt.color("#f59e0b") : Qt.color("#14b8a6")
+                            font.family: root.fontFamily
+                            font.pixelSize: Style.font.caption - 1
+                            font.weight: Font.DemiBold
+                          }
+
+                          MouseArea {
+                            id: sesBtnArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.openAgentSession(sesPill.sid)
                           }
                         }
 
@@ -2359,6 +2571,32 @@ Panel {
                           }
 
                           Item { Layout.fillWidth: true }
+
+                          Rectangle {
+                            id: expSesBtn
+                            readonly property string sid: taskWrap.modelData.agentSessionId || ""
+                            visible: expSesBtn.sid !== ""
+                            width: expSesTxt.implicitWidth + Style.space(10)
+                            height: Style.space(19)
+                            radius: Style.space(4)
+                            color: root.withAlpha(Qt.color("#14b8a6"), 0.18)
+                            border.width: 1
+                            border.color: root.withAlpha(Qt.color("#14b8a6"), 0.55)
+                            Text {
+                              id: expSesTxt
+                              anchors.centerIn: parent
+                              text: "Hermes ↗"
+                              color: Qt.color("#14b8a6")
+                              font.family: root.fontFamily
+                              font.pixelSize: Style.font.caption - 1
+                              font.weight: Font.DemiBold
+                            }
+                            MouseArea {
+                              anchors.fill: parent
+                              cursorShape: Qt.PointingHandCursor
+                              onClicked: root.openAgentSession(expSesBtn.sid)
+                            }
+                          }
 
                           Rectangle {
                             width: edBtnTxt.implicitWidth + Style.space(10)
