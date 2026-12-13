@@ -398,7 +398,8 @@ def enqueue_agent_job(col: str, task: dict) -> bool:
         "ask": (
             f"Przejmij zadanie CalDAV ({col}/{uid}): \"{summary}\". "
             "Przeczytaj pełny opis zadania i powiązane wpisy ~/truth/registry/project/. "
-            "Wykonaj bezpieczne przygotowanie (szkic maila przez draft_reply.py, research, plik/kod przez vibe) "
+            "Wykonaj bezpieczne przygotowanie (research/kod/skrypty przez Mistral Vibe + agent-reach; "
+            "szkic maila przez draft_reply.py; Agy TYLKO do ciężkiego PDF/DOCX/multimodal) "
             "ALBO jeśli brakuje konkretnego pliku/informacji, przygotuj 1 precyzyjne pytanie. "
             "Zaktualizuj zadanie przez caldav-tasks update: zdejmij etykietę agent, dodaj gotowy-szkic "
             "(lub potrzebuje-info) i dopisz przez --append-desc dokładnie 1 linię 'Agent · <krótki status>'. "
