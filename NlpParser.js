@@ -121,7 +121,23 @@ function hasWordBoundaries(text, start, end) {
   return true
 }
 
-function parseTaskInput(text, todayStr, ignoreDate) {
+function foldPl(s) {
+  return String(s || "").toLowerCase()
+    .replace(/ą/g, "a").replace(/ć/g, "c").replace(/ę/g, "e")
+    .replace(/ł/g, "l").replace(/ń/g, "n").replace(/ó/g, "o")
+    .replace(/ś/g, "s").replace(/ź/g, "z").replace(/ż/g, "z")
+}
+
+function isIgnoredToken(ignored, tokenText) {
+  if (!ignored) return false
+  if (ignored === true) return true
+  if (Array.isArray(ignored)) {
+    return ignored.indexOf(String(tokenText || "").toLowerCase()) !== -1
+  }
+  return false
+}
+
+function parseTaskInput(text, todayStr, ignoredTokens) {
   var result = {
     raw: text || "",
     cleanTitle: (text || "").trim(),
@@ -137,8 +153,8 @@ function parseTaskInput(text, todayStr, ignoreDate) {
   var base = todayDate(todayStr)
   var spans = []
 
-  // 1. Date token (first matching date wins — just like Todoist!)
-  if (!ignoreDate) {
+  // 1. Date token (first non-ignored matching date wins — just like Todoist!)
+  if (ignoredTokens !== true) {
     var datePatterns = [
       // ISO date: 2026-12-20
       {
@@ -229,6 +245,7 @@ function parseTaskInput(text, todayStr, ignoreDate) {
         }
         var rawEnd = rawStart + rawText.length
         if (!hasWordBoundaries(text, rawStart, rawEnd)) continue
+        if (isIgnoredToken(ignoredTokens, rawText)) continue
         var dt = pat.resolve(m)
         if (dt && !isNaN(dt.getTime())) {
           result.dueDate = formatIso(dt)
@@ -272,6 +289,7 @@ function parseTaskInput(text, todayStr, ignoreDate) {
         var ts = tm.index
         var te = ts + tm[0].length
         if (!hasWordBoundaries(text, ts, te) || overlaps(spans, ts, te)) continue
+        if (isIgnoredToken(ignoredTokens, tm[0])) continue
         var hhmm = tpat.resolve(tm)
         if (hhmm) {
           result.dueTime = hhmm

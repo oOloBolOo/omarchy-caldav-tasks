@@ -6,7 +6,8 @@ Native Quickshell / QML bar widget for **Omarchy** that syncs directly with any 
 
 - **Live Omarchy theme & font** — adapts automatically to your active Omarchy theme.
 - **Priority-grouped list (`P1` – `P4`)** with collapsible groups, indented subtasks, and cross-group `↳ parent` hints.
-- **Todoist-style Polish & English NLP with live inline highlights** — type `Oddać sprawozdanie dziś o 14:30 p1 #studia` or `Dentysta w piątek 16:00 !2 #zdrowie` and see date, time, priority, and `#label` tokens highlighted right inside the input field (click `×` on the preview pill to dismiss a parsed date/time).
+- **Instant Search & Filter bar** — opening the task list (`Super + Alt + T` or left-click) automatically focuses the search input; filter by text (Polish diacritic-insensitive), `#label`, and `p1`–`p4` live as you type (`Esc` clears search, second `Esc` closes).
+- **Todoist-style Polish & English NLP with live inline highlights + Backspace dismiss** — type `Oddać sprawozdanie jut o 14:30 p1 #studia` and see date, time, priority, and `#label` tokens boxed right inside the input field. Pressing **Backspace** inside or at the end of a highlighted date/time token cancels the highlight & date while keeping the literal text intact (just like Todoist).
   - Supported dates: `dziś` / `dzis` / `today`, `jutro` / `jut` / `tomorrow`, `pojutrze`, `za N dni`, `za tydzień`, `weekend`, weekdays (`pon`–`nd` / `w piątek` / `mon`–`sun`), `15 gru` / `15 grudnia`, `14.12`, `2026-12-20`.
   - Supported times: `o 14:30`, `14:30`, `o 18`, `na 9:15`, `godz. 16:00`, `at 5pm`, `6:30pm` (saved in CalDAV as timezone-aware UTC `DUE:YYYYMMDDTHHMMSSZ` for full Tasks.org compatibility).
 - **Interactive Calendar & Time Picker** — Monday-first monthly calendar grid, quick date presets (`Dziś`, `Jutro`, `Pojutrze`, `+7 dni`, `Brak`), and an `HH:MM` time picker (hour/5-min steppers, direct typing, and quick time chips `09:00`–`20:00`) in both Quick Add and Edit mode.

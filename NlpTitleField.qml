@@ -12,6 +12,24 @@ TextField {
   property color borderCol: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.20)
   property string fontFamily: Style.font.family
 
+  signal tokenDismissed(string tokenText)
+
+  // Todoist-style Backspace: first Backspace inside/at-end of a highlighted
+  // date or time token cancels the highlight & keeps the literal text intact.
+  Keys.onPressed: function(ev) {
+    if (ev.key === Qt.Key_Backspace && !(ev.modifiers & Qt.ControlModifier) && selectedText.length === 0) {
+      var pos = cursorPosition
+      for (var i = 0; i < nlpTokens.length; i++) {
+        var tok = nlpTokens[i]
+        if ((tok.kind === "date" || tok.kind === "time") && pos > tok.start && pos <= tok.end) {
+          ev.accepted = true
+          tokenDismissed(tok.text.toLowerCase())
+          return
+        }
+      }
+    }
+  }
+
   function withAlpha(c, a) {
     return Qt.rgba(c.r, c.g, c.b, a)
   }

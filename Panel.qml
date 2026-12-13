@@ -60,7 +60,7 @@ Panel {
   property string newDueDate: ""
   property string newDueTime: ""
   property bool quickDatePickerOpen: false
-  property bool quickIgnoreNlpDate: false
+  property var quickIgnoredTokens: []
 
   // Right-click (PPM) Edit Task state
   property var editingTask: null
@@ -69,13 +69,13 @@ Panel {
   property string editDueDate: ""
   property string editDueTime: ""
   property bool editDatePickerOpen: false
-  property bool editIgnoreNlpDate: false
+  property var editIgnoredTokens: []
 
   readonly property var knownLabels: ["dom", "tech", "studia", "erasmus", "finanse", "konkurs", "projekt", "czeka", "zdrowie", "rodzina", "praca", "sprzedaz"]
 
   // Live NLP parsing for Quick Add & Edit Task
-  readonly property var quickNlp: Nlp.parseTaskInput(quickTitle ? quickTitle.text : "", root.todayStr, root.quickIgnoreNlpDate)
-  readonly property var editNlp: Nlp.parseTaskInput(editTitleField ? editTitleField.text : "", root.todayStr, root.editIgnoreNlpDate)
+  readonly property var quickNlp: Nlp.parseTaskInput(quickTitle ? quickTitle.text : "", root.todayStr, root.quickIgnoredTokens)
+  readonly property var editNlp: Nlp.parseTaskInput(editTitleField ? editTitleField.text : "", root.todayStr, root.editIgnoredTokens)
 
   readonly property string effectiveNewDue: quickNlp.dueDate !== "" ? quickNlp.dueDate : newDueDate
   readonly property string effectiveNewTime: quickNlp.dueTime !== "" ? quickNlp.dueTime : newDueTime
@@ -96,6 +96,25 @@ Panel {
     var idx = next.indexOf(item)
     if (idx === -1) next.push(item)
     else next.splice(idx, 1)
+    return next
+  }
+
+  function addUnique(arr, item) {
+    if (!item || arr.indexOf(item) !== -1) return arr
+    var next = arr.slice()
+    next.push(item)
+    return next
+  }
+
+  function dismissAllDateTokens(nlpObj, currentIgnored) {
+    var next = currentIgnored.slice()
+    for (var i = 0; i < nlpObj.tokens.length; i++) {
+      var tok = nlpObj.tokens[i]
+      if (tok.kind === "date" || tok.kind === "time") {
+        var low = tok.text.toLowerCase()
+        if (next.indexOf(low) === -1) next.push(low)
+      }
+    }
     return next
   }
 
@@ -168,6 +187,8 @@ Panel {
 
   readonly property var filteredTasks: {
     if (scopeFilter === "done") return []
+    var qRaw = (searchField ? searchField.text : "").trim()
+    var qTerms = qRaw.length > 0 ? qRaw.split(/\s+/) : []
     var out = []
     for (var i = 0; i < allTasks.length; i++) {
       var t = allTasks[i]
@@ -193,6 +214,31 @@ Panel {
           }
           if (!anyMatch) continue
         }
+      }
+      if (qTerms.length > 0) {
+        var hay = Nlp.foldPl(
+          (t.summary || "") + " " + (t.description || "") + " " +
+          (t.parentSummary || "") + " " + (t.dueDate || "") + " " +
+          (t.dueTime || "") + " " + (t.labels || []).join(" ")
+        )
+        var qOk = true
+        for (var q = 0; q < qTerms.length; q++) {
+          var term = qTerms[q]
+          var low = term.toLowerCase()
+          if (low.charAt(0) === "#" && low.length > 1) {
+            var wantTag = Nlp.foldPl(low.slice(1))
+            var tagHit = false
+            for (var li = 0; li < t.labels.length; li++) {
+              if (Nlp.foldPl(t.labels[li]).indexOf(wantTag) !== -1) { tagHit = true; break }
+            }
+            if (!tagHit) { qOk = false; break }
+          } else if (/^p[1-4]$/.test(low)) {
+            if (t.priority !== low) { qOk = false; break }
+          } else {
+            if (hay.indexOf(Nlp.foldPl(low)) === -1) { qOk = false; break }
+          }
+        }
+        if (!qOk) continue
       }
       out.push(t)
     }
@@ -378,7 +424,7 @@ Panel {
     editingTask = null
     editDatePickerOpen = false
     quickAddOpen = true
-    quickIgnoreNlpDate = false
+    quickIgnoredTokens = []
     if (newLabels.length === 0 && selectedLabels.length > 0) {
       newLabels = selectedLabels.slice()
     }
@@ -388,8 +434,8 @@ Panel {
   function closeQuickAdd() {
     quickAddOpen = false
     quickDatePickerOpen = false
-    quickIgnoreNlpDate = false
-    keyCatcher.forceActiveFocus()
+    quickIgnoredTokens = []
+    Qt.callLater(function() { searchField.forceActiveFocus() })
   }
 
   function submitQuickAdd() {
@@ -425,7 +471,7 @@ Panel {
     newDueTime = ""
     newLabels = []
     quickDatePickerOpen = false
-    quickIgnoreNlpDate = false
+    quickIgnoredTokens = []
     runMutation(["/usr/bin/python3", root.bridgePath, "add", col, title, pri, lbls.join(","), due, dueTime])
   }
 
@@ -440,7 +486,7 @@ Panel {
     editDueTime = taskObj.dueTime || ""
     editLabels = (taskObj.labels || []).slice()
     editDatePickerOpen = false
-    editIgnoreNlpDate = false
+    editIgnoredTokens = []
     editDatePicker.syncViewToSelected()
     Qt.callLater(function() {
       editTitleField.forceActiveFocus()
@@ -451,8 +497,8 @@ Panel {
   function closeEditor() {
     editingTask = null
     editDatePickerOpen = false
-    editIgnoreNlpDate = false
-    keyCatcher.forceActiveFocus()
+    editIgnoredTokens = []
+    Qt.callLater(function() { searchField.forceActiveFocus() })
   }
 
   function saveEdit() {
@@ -524,12 +570,13 @@ Panel {
   onOpenedChanged: if (opened) {
     syncNow()
     if (quickAddOpen) Qt.callLater(function() { quickTitle.forceActiveFocus() })
-    else if (!editingTask) Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+    else if (!editingTask) Qt.callLater(function() { searchField.forceActiveFocus() })
   } else {
     quickAddOpen = false
     quickDatePickerOpen = false
     editingTask = null
     editDatePickerOpen = false
+    if (searchField) searchField.text = ""
   }
 
   Process {
@@ -549,15 +596,17 @@ Panel {
     function open(): void {
       root.quickAddOpen = false
       root.open()
+      Qt.callLater(function() { searchField.forceActiveFocus() })
     }
     function close(): void { root.close() }
     function toggle(): void {
       if (root.opened && root.quickAddOpen) {
         root.quickAddOpen = false
-        Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+        Qt.callLater(function() { searchField.forceActiveFocus() })
       } else {
         root.quickAddOpen = false
         root.toggle()
+        if (root.opened) Qt.callLater(function() { searchField.forceActiveFocus() })
       }
     }
     function quickAdd(): void { root.openQuickAddFromShortcut() }
@@ -694,7 +743,7 @@ Panel {
       }
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
-        if (quickTitle.activeFocus || editTitleField.activeFocus || editDescField.activeFocus) return
+        if (quickTitle.activeFocus || editTitleField.activeFocus || editDescField.activeFocus || searchField.activeFocus) return
         if (t === "r" || t === "R") root.syncNow()
         else if (t === "m" || t === "M") root.toggleMute()
         else if (t === "u" || t === "U") {
@@ -748,6 +797,86 @@ Panel {
                 fontFamily: root.fontFamily
                 tooltipText: "Odśwież z Radicale (R)"
                 onClicked: root.syncNow()
+              }
+            }
+          }
+        }
+
+        // Instant Search & Filter bar (auto-focused on Super+Alt+T / LPM)
+        Rectangle {
+          visible: !root.quickAddOpen && root.editingTask === null && root.scopeFilter !== "done"
+          width: parent.width
+          height: Style.space(29)
+          radius: Style.space(6)
+          color: root.withAlpha(root.foreground, 0.06)
+          border.width: 1
+          border.color: searchField.activeFocus ? root.urgent : root.borderCol
+
+          RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Style.space(8)
+            anchors.rightMargin: Style.space(6)
+            spacing: Style.space(4)
+
+            Text {
+              text: "⌕"
+              color: searchField.activeFocus ? root.foreground : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body + 1
+            }
+
+            TextField {
+              id: searchField
+              Layout.fillWidth: true
+              placeholderText: "Szukaj… (np. erasmus, #studia, p1)"
+              placeholderTextColor: root.dim
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              background: null
+              leftPadding: Style.space(2)
+              rightPadding: Style.space(2)
+              topPadding: 0
+              bottomPadding: 0
+              selectByMouse: true
+              Keys.onEscapePressed: {
+                if (text.length > 0) text = ""
+                else root.close()
+              }
+              Keys.onPressed: function(ev) {
+                if (ev.modifiers & Qt.ControlModifier) {
+                  if (ev.key === Qt.Key_N) { ev.accepted = true; root.openQuickAdd() }
+                  else if (ev.key === Qt.Key_R) { ev.accepted = true; root.syncNow() }
+                  else if (ev.key === Qt.Key_M) { ev.accepted = true; root.toggleMute() }
+                  else if (ev.key === Qt.Key_U) {
+                    ev.accepted = true
+                    if (root.lastJustCompleted) root.undoCompleteTask(root.lastJustCompleted)
+                    else if (root.completedTasks.length > 0) root.undoCompleteTask(root.completedTasks[0])
+                  }
+                }
+              }
+            }
+
+            Rectangle {
+              visible: searchField.text.length > 0
+              width: Style.space(18)
+              height: Style.space(18)
+              radius: Style.space(4)
+              color: clrSrchArea.containsMouse ? root.withAlpha(root.foreground, 0.16) : "transparent"
+              Text {
+                anchors.centerIn: parent
+                text: "×"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.weight: Font.Bold
+              }
+              MouseArea {
+                id: clrSrchArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: { searchField.text = ""; searchField.forceActiveFocus() }
               }
             }
           }
@@ -830,8 +959,9 @@ Panel {
               urgent: root.urgent
               borderCol: root.borderCol
               fontFamily: root.fontFamily
-              placeholderText: "np. Wysłać wniosek dziś o 14:30 p1 #erasmus  (Enter = dodaj)"
-              onTextEdited: if (text.trim().length === 0) root.quickIgnoreNlpDate = false
+              placeholderText: "np. Wysłać wniosek jut o 14:30 p1 #erasmus  (Enter = dodaj)"
+              onTextEdited: if (text.trim().length === 0) root.quickIgnoredTokens = []
+              onTokenDismissed: function(tok) { root.quickIgnoredTokens = root.addUnique(root.quickIgnoredTokens, tok) }
               Keys.onReturnPressed: root.submitQuickAdd()
               Keys.onEscapePressed: root.closeQuickAdd()
             }
@@ -861,7 +991,7 @@ Panel {
                 MouseArea {
                   anchors.fill: parent
                   cursorShape: Qt.PointingHandCursor
-                  onClicked: root.quickIgnoreNlpDate = true
+                  onClicked: root.quickIgnoredTokens = root.dismissAllDateTokens(root.quickNlp, root.quickIgnoredTokens)
                 }
               }
 
@@ -1016,7 +1146,7 @@ Panel {
                 root.newDueDate = isoDate
                 if (isoDate === "") {
                   root.newDueTime = ""
-                  root.quickIgnoreNlpDate = true
+                  root.quickIgnoredTokens = root.dismissAllDateTokens(root.quickNlp, root.quickIgnoredTokens)
                 }
               }
               onTimePicked: function(hhmm) {
@@ -1214,7 +1344,8 @@ Panel {
               urgent: root.urgent
               borderCol: root.borderCol
               fontFamily: root.fontFamily
-              placeholderText: "Tytuł zadania (możesz dopisać np. jutro 14:30, p1, #tag)"
+              placeholderText: "Tytuł zadania (możesz dopisać np. jut 14:30, p1, #tag)"
+              onTokenDismissed: function(tok) { root.editIgnoredTokens = root.addUnique(root.editIgnoredTokens, tok) }
               Keys.onReturnPressed: root.saveEdit()
               Keys.onEscapePressed: root.closeEditor()
             }
@@ -1244,7 +1375,7 @@ Panel {
                 MouseArea {
                   anchors.fill: parent
                   cursorShape: Qt.PointingHandCursor
-                  onClicked: root.editIgnoreNlpDate = true
+                  onClicked: root.editIgnoredTokens = root.dismissAllDateTokens(root.editNlp, root.editIgnoredTokens)
                 }
               }
 
@@ -1419,7 +1550,7 @@ Panel {
                 root.editDueDate = isoDate
                 if (isoDate === "") {
                   root.editDueTime = ""
-                  root.editIgnoreNlpDate = true
+                  root.editIgnoredTokens = root.dismissAllDateTokens(root.editNlp, root.editIgnoredTokens)
                 }
               }
               onTimePicked: function(hhmm) {
