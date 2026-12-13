@@ -32,6 +32,7 @@ Panel {
   property string updatedAt: ""
   property string errorText: ""
   property bool loading: false
+  property bool muted: false
 
   // Filters & view state
   property string scopeFilter: "inbox" // inbox | due | nodate | opportunities | done
@@ -253,10 +254,11 @@ Panel {
     try {
       var d = JSON.parse(raw)
       if (d && d.ok) {
-        root.allTasks = d.tasks || []
+        if (Array.isArray(d.tasks)) root.allTasks = d.tasks
         if (Array.isArray(d.completed)) root.completedTasks = d.completed
-        root.todayStr = d.today || ""
-        root.updatedAt = d.updatedAt || ""
+        if (typeof d.muted === "boolean") root.muted = d.muted
+        if (d.today) root.todayStr = d.today
+        if (d.updatedAt) root.updatedAt = d.updatedAt
         root.errorText = ""
       } else if (d && d.error) {
         root.errorText = String(d.error)
@@ -264,6 +266,17 @@ Panel {
     } catch (e) {
       root.errorText = "JSON parse error"
     }
+  }
+
+  function toggleMute() {
+    root.muted = !root.muted
+    muteSaver.command = ["/usr/bin/python3", root.bridgePath, "mute", root.muted ? "on" : "off"]
+    muteSaver.running = true
+  }
+
+  function openQuickAddFromShortcut() {
+    if (!root.opened) root.open()
+    root.openQuickAdd()
   }
 
   function syncNow() {
@@ -469,6 +482,16 @@ Panel {
   }
 
   Process {
+    id: muteSaver
+  }
+
+  IpcHandler {
+    target: "olo.tasks.actions"
+    function quickAdd(): void { root.openQuickAddFromShortcut() }
+    function toggleMute(): void { root.toggleMute() }
+  }
+
+  Process {
     id: worker
     stdout: StdioCollector {
       onStreamFinished: if (text.trim().length > 0) root.applyPayload(text)
@@ -505,16 +528,16 @@ Panel {
     anchors.bottom: parent.bottom
     width: implicitWidth
     bar: root.bar
-    active: root.p1Count > 0
-    dimmed: root.inboxTasks.length === 0
-    tooltipText: "Zadania: " + root.p1Count + " pilnych (P1) · " + root.inboxTasks.length + " aktywnych"
+    active: !root.muted && root.p1Count > 0
+    dimmed: root.inboxTasks.length === 0 || root.muted
+    tooltipText: (root.muted ? "Zadania (wyciszone · PPM włącza alert): " : "Zadania (PPM = wycisz czerwony): ") + root.p1Count + " pilnych (P1) · " + root.inboxTasks.length + " aktywnych"
     iconComponent: Component {
       Item {
         Canvas {
           anchors.centerIn: parent
           width: Style.space(13)
           height: Style.space(13)
-          property color strokeCol: root.p1Count > 0 ? root.urgent : barBtn.foreground
+          property color strokeCol: (!root.muted && root.p1Count > 0) ? root.urgent : (root.muted ? root.dim : barBtn.foreground)
           onStrokeColChanged: requestPaint()
           onPaint: {
             var ctx = getContext("2d")
@@ -533,7 +556,7 @@ Panel {
       }
     }
     onPressed: function(buttonCode) {
-      if (buttonCode === Qt.RightButton) root.syncNow()
+      if (buttonCode === Qt.RightButton) root.toggleMute()
       else root.toggle()
     }
   }
@@ -548,19 +571,19 @@ Panel {
     labelVisible: false
     hasVisualContent: visible
     fixedWidth: countMetrics.width + Style.space(6)
-    active: root.p1Count > 0
+    active: !root.muted && root.p1Count > 0
     tooltipText: barBtn.tooltipText
     Text {
       anchors.verticalCenter: parent.verticalCenter
       textFormat: Text.PlainText
       text: String(root.p1Count > 0 ? root.p1Count : root.inboxTasks.length)
-      color: root.p1Count > 0 ? root.urgent : barCount.foreground
+      color: (!root.muted && root.p1Count > 0) ? root.urgent : (root.muted ? root.dim : barCount.foreground)
       font.family: root.fontFamily
       font.pixelSize: Style.font.body
-      font.weight: Font.DemiBold
+      font.weight: root.muted ? Font.Normal : Font.DemiBold
     }
     onPressed: function(buttonCode) {
-      if (buttonCode === Qt.RightButton) root.syncNow()
+      if (buttonCode === Qt.RightButton) root.toggleMute()
       else root.toggle()
     }
   }
@@ -590,6 +613,7 @@ Panel {
       onTextKey: function(t) {
         if (quickTitle.activeFocus || editTitleField.activeFocus || editDescField.activeFocus) return
         if (t === "r" || t === "R") root.syncNow()
+        else if (t === "m" || t === "M") root.toggleMute()
         else if (t === "u" || t === "U") {
           if (root.lastJustCompleted) root.undoCompleteTask(root.lastJustCompleted)
           else if (root.completedTasks.length > 0) root.undoCompleteTask(root.completedTasks[0])
@@ -623,6 +647,13 @@ Panel {
                   if (root.quickAddOpen) root.closeQuickAdd()
                   else root.openQuickAdd()
                 }
+              }
+              PanelActionButton {
+                iconText: root.muted ? "🔕" : "🔔"
+                foreground: root.muted ? root.dim : root.foreground
+                fontFamily: root.fontFamily
+                tooltipText: root.muted ? "Włącz czerwony alert na pasku (M / PPM)" : "Wycisz czerwony alert na pasku (M / PPM)"
+                onClicked: root.toggleMute()
               }
               PanelActionButton {
                 iconText: "↻"

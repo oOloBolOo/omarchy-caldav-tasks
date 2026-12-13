@@ -193,11 +193,11 @@ function parseTaskInput(text, todayStr, ignoreDate) {
       },
       // Today / Tomorrow / Day after tomorrow / Next week / Weekend
       {
-        re: /(?:dziś|dzis|dzisiaj|today|jutro|tomorrow|tom|pojutrze|next\s+week|(?:w\s+)?weekend)/gi,
+        re: /(?:dziś|dzis|dzisiaj|today|jutro|jut|tomorrow|tom|pojutrze|next\s+week|(?:w\s+)?weekend)/gi,
         resolve: function(m) {
           var s = m[0].toLowerCase().trim()
           if (s === "dziś" || s === "dzis" || s === "dzisiaj" || s === "today") return addDays(base, 0)
-          if (s === "jutro" || s === "tomorrow" || s === "tom") return addDays(base, 1)
+          if (s === "jutro" || s === "jut" || s === "tomorrow" || s === "tom") return addDays(base, 1)
           if (s === "pojutrze") return addDays(base, 2)
           if (s.indexOf("next") === 0) return addDays(base, 7)
           if (s.indexOf("weekend") !== -1) return nextWeekday(base, 6, false)

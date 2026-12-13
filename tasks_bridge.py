@@ -18,6 +18,7 @@ from pathlib import Path
 
 CACHE_DIR = Path.home() / ".cache" / "olo-tasks"
 CACHE_FILE = CACHE_DIR / "tasks.json"
+MUTED_FILE = CACHE_DIR / "muted"
 ENV_CANDIDATES = [
     Path.home() / ".config" / "olo-tasks" / "config.env",
     Path.home() / ".hermes" / ".env",
@@ -385,6 +386,7 @@ def fetch_all() -> dict:
         "ok": True,
         "today": today,
         "updatedAt": datetime.datetime.now().strftime("%H:%M"),
+        "muted": MUTED_FILE.exists(),
         "tasks": out_tasks,
         "completed": out_completed[:25],
     }
@@ -397,9 +399,24 @@ def main() -> int:
     try:
         if cmd == "cached":
             if CACHE_FILE.exists():
-                print(CACHE_FILE.read_text(encoding="utf-8"))
+                data = json.loads(CACHE_FILE.read_text(encoding="utf-8"))
+                data["muted"] = MUTED_FILE.exists()
+                print(json.dumps(data, ensure_ascii=False))
                 return 0
             print(json.dumps(fetch_all(), ensure_ascii=False))
+            return 0
+
+        if cmd == "mute":
+            val = sys.argv[2].lower() if len(sys.argv) > 2 else "toggle"
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            if val == "on" or (val == "toggle" and not MUTED_FILE.exists()):
+                MUTED_FILE.write_text("1\n", encoding="utf-8")
+            else:
+                try:
+                    MUTED_FILE.unlink()
+                except FileNotFoundError:
+                    pass
+            print(json.dumps({"ok": True, "muted": MUTED_FILE.exists()}))
             return 0
 
         if cmd == "fetch":
