@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import qs.Commons
 import "NlpParser.js" as Nlp
@@ -6,6 +7,7 @@ import "NlpParser.js" as Nlp
 Rectangle {
   id: picker
   property string selectedDate: "" // YYYY-MM-DD or ""
+  property string selectedTime: "" // HH:MM or ""
   property string todayStr: ""
   property color foreground: Qt.color("#e5e7eb")
   property color urgent: Qt.color("#ef4444")
@@ -14,9 +16,48 @@ Rectangle {
   property string fontFamily: Style.font.family
 
   signal datePicked(string isoDate)
+  signal timePicked(string hhmm)
+  signal doneClicked()
 
   function withAlpha(c, a) {
     return Qt.rgba(c.r, c.g, c.b, a)
+  }
+
+  readonly property int currentHour: {
+    if (selectedTime && /^\d{2}:\d{2}$/.test(selectedTime)) return Number(selectedTime.slice(0, 2))
+    return 12
+  }
+  readonly property int currentMinute: {
+    if (selectedTime && /^\d{2}:\d{2}$/.test(selectedTime)) return Number(selectedTime.slice(3, 5))
+    return 0
+  }
+
+  function stepHour(delta) {
+    var h = (currentHour + delta + 24) % 24
+    var m = selectedTime ? currentMinute : 0
+    if (!selectedDate) datePicked(Nlp.formatIso(Nlp.todayDate(todayStr)))
+    timePicked(Nlp.pad2(h) + ":" + Nlp.pad2(m))
+  }
+
+  function stepMinute(delta) {
+    var h = selectedTime ? currentHour : 12
+    var m = currentMinute + delta
+    if (m >= 60) { m -= 60; h = (h + 1) % 24 }
+    else if (m < 0) { m += 60; h = (h + 23) % 24 }
+    if (!selectedDate) datePicked(Nlp.formatIso(Nlp.todayDate(todayStr)))
+    timePicked(Nlp.pad2(h) + ":" + Nlp.pad2(m))
+  }
+
+  function applyTypedTime(raw) {
+    var s = (raw || "").trim()
+    if (!s) { timePicked(""); return }
+    var m = /^(\d{1,2}):(\d{2})$/.exec(s)
+    if (!m) return
+    var norm = Nlp.normalizeTime(m[1], m[2], "")
+    if (norm) {
+      if (!selectedDate) datePicked(Nlp.formatIso(Nlp.todayDate(todayStr)))
+      timePicked(norm)
+    }
   }
 
   property int viewYear: {
@@ -45,7 +86,6 @@ Rectangle {
 
   readonly property var calendarCells: {
     var first = new Date(viewYear, viewMonth, 1)
-    // Monday = 0 ... Sunday = 6
     var startOffset = (first.getDay() + 6) % 7
     var startDate = new Date(viewYear, viewMonth, 1 - startOffset)
     var todayIso = Nlp.formatIso(Nlp.todayDate(todayStr))
@@ -78,7 +118,7 @@ Rectangle {
     anchors.margins: Style.space(7)
     spacing: Style.space(6)
 
-    // Quick presets row
+    // Quick date presets row
     Flow {
       width: parent.width
       spacing: Style.space(4)
@@ -116,7 +156,10 @@ Rectangle {
           MouseArea {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
-            onClicked: picker.datePicked(targetIso)
+            onClicked: {
+              picker.datePicked(targetIso)
+              if (targetIso === "") picker.timePicked("")
+            }
           }
         }
       }
@@ -216,7 +259,7 @@ Rectangle {
         Rectangle {
           required property var modelData
           width: (parent.width - Style.space(12)) / 7
-          height: Style.space(23)
+          height: Style.space(22)
           radius: Style.space(5)
           color: modelData.isSelected
             ? picker.urgent
@@ -236,11 +279,166 @@ Rectangle {
           }
 
           MouseArea {
-            id: dayArea
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: picker.datePicked(modelData.iso)
+          }
+        }
+      }
+    }
+
+    // Separator
+    Rectangle {
+      width: parent.width
+      height: 1
+      color: picker.borderCol
+    }
+
+    // Hours & Minutes picker row (steppers + direct HH:MM input + Done)
+    RowLayout {
+      width: parent.width
+      spacing: Style.space(4)
+
+      Text {
+        text: "🕐"
+        font.pixelSize: Style.font.caption
+      }
+
+      // Hour stepper (- HH +)
+      Rectangle {
+        width: Style.space(18)
+        height: Style.space(22)
+        radius: Style.space(4)
+        color: hmDec.containsMouse ? picker.withAlpha(picker.foreground, 0.16) : picker.withAlpha(picker.foreground, 0.06)
+        Text { anchors.centerIn: parent; text: "−"; color: picker.foreground; font.pixelSize: Style.font.caption; font.weight: Font.Bold }
+        MouseArea { id: hmDec; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: picker.stepHour(-1) }
+      }
+
+      TextField {
+        id: timeInput
+        Layout.preferredWidth: Style.space(52)
+        height: Style.space(22)
+        horizontalAlignment: Text.AlignHCenter
+        text: picker.selectedTime
+        placeholderText: "HH:MM"
+        placeholderTextColor: picker.dim
+        color: picker.foreground
+        font.family: picker.fontFamily
+        font.pixelSize: Style.font.caption
+        font.weight: Font.DemiBold
+        padding: Style.space(2)
+        selectByMouse: true
+        background: Rectangle {
+          color: picker.withAlpha(picker.foreground, 0.08)
+          radius: Style.space(4)
+          border.width: 1
+          border.color: timeInput.activeFocus ? Qt.color("#14b8a6") : picker.borderCol
+        }
+        onEditingFinished: picker.applyTypedTime(text)
+        Keys.onReturnPressed: {
+          picker.applyTypedTime(text)
+          picker.doneClicked()
+        }
+      }
+
+      Rectangle {
+        width: Style.space(18)
+        height: Style.space(22)
+        radius: Style.space(4)
+        color: hmInc.containsMouse ? picker.withAlpha(picker.foreground, 0.16) : picker.withAlpha(picker.foreground, 0.06)
+        Text { anchors.centerIn: parent; text: "+"; color: picker.foreground; font.pixelSize: Style.font.caption; font.weight: Font.Bold }
+        MouseArea { id: hmInc; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: picker.stepHour(1) }
+      }
+
+      Text {
+        text: "min"
+        color: picker.dim
+        font.family: picker.fontFamily
+        font.pixelSize: Style.font.caption - 2
+      }
+
+      // Minute stepper (-5 / +5 min)
+      Rectangle {
+        width: Style.space(22)
+        height: Style.space(22)
+        radius: Style.space(4)
+        color: minDec.containsMouse ? picker.withAlpha(picker.foreground, 0.16) : picker.withAlpha(picker.foreground, 0.06)
+        Text { anchors.centerIn: parent; text: "-5"; color: picker.dim; font.family: picker.fontFamily; font.pixelSize: Style.font.caption - 2 }
+        MouseArea { id: minDec; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: picker.stepMinute(-5) }
+      }
+
+      Rectangle {
+        width: Style.space(24)
+        height: Style.space(22)
+        radius: Style.space(4)
+        color: minInc.containsMouse ? picker.withAlpha(picker.foreground, 0.16) : picker.withAlpha(picker.foreground, 0.06)
+        Text { anchors.centerIn: parent; text: "+5"; color: picker.dim; font.family: picker.fontFamily; font.pixelSize: Style.font.caption - 2 }
+        MouseArea { id: minInc; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: picker.stepMinute(5) }
+      }
+
+      Item { Layout.fillWidth: true }
+
+      Rectangle {
+        width: okTxt.implicitWidth + Style.space(12)
+        height: Style.space(22)
+        radius: Style.space(5)
+        color: picker.withAlpha(picker.foreground, 0.18)
+        Text {
+          id: okTxt
+          anchors.centerIn: parent
+          text: "OK"
+          color: picker.foreground
+          font.family: picker.fontFamily
+          font.pixelSize: Style.font.caption - 1
+          font.weight: Font.DemiBold
+        }
+        MouseArea {
+          anchors.fill: parent
+          cursorShape: Qt.PointingHandCursor
+          onClicked: {
+            picker.applyTypedTime(timeInput.text)
+            picker.doneClicked()
+          }
+        }
+      }
+    }
+
+    // Quick time presets
+    Flow {
+      width: parent.width
+      spacing: Style.space(4)
+
+      Repeater {
+        model: ["09:00", "12:00", "15:00", "18:00", "20:00", ""]
+        Rectangle {
+          required property string modelData
+          readonly property bool active: picker.selectedTime === modelData
+          width: qtTxt.implicitWidth + Style.space(9)
+          height: Style.space(19)
+          radius: Style.space(4)
+          color: active ? picker.withAlpha(Qt.color("#14b8a6"), 0.26) : picker.withAlpha(picker.foreground, 0.05)
+          border.width: 1
+          border.color: active ? Qt.color("#14b8a6") : picker.borderCol
+
+          Text {
+            id: qtTxt
+            anchors.centerIn: parent
+            text: modelData === "" ? "Brak godz." : modelData
+            color: active ? picker.foreground : picker.dim
+            font.family: picker.fontFamily
+            font.pixelSize: Style.font.caption - 2
+            font.weight: active ? Font.DemiBold : Font.Normal
+          }
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+              if (modelData !== "" && !picker.selectedDate) {
+                picker.datePicked(Nlp.formatIso(Nlp.todayDate(picker.todayStr)))
+              }
+              picker.timePicked(modelData)
+            }
           }
         }
       }

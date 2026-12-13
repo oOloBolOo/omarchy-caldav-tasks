@@ -72,19 +72,37 @@ function nextWeekday(base, targetDow, forceNextWeek) {
   return addDays(base, diff)
 }
 
-function humanDateLabel(iso, todayStr) {
-  if (!iso) return ""
+function humanDateLabel(iso, todayStr, dueTime) {
+  if (!iso) return dueTime || ""
   var base = todayDate(todayStr)
   var target = parseIso(iso)
-  if (!target) return iso
+  if (!target) return iso + (dueTime ? (" " + dueTime) : "")
   var diff = Math.round((target.getTime() - base.getTime()) / 86400000)
-  if (diff === 0) return "Dziś"
-  if (diff === 1) return "Jutro"
-  if (diff === 2) return "Pojutrze"
-  if (diff === -1) return "Wczoraj"
-  var label = target.getDate() + " " + MONTH_SHORT_PL[target.getMonth()]
-  if (target.getFullYear() !== base.getFullYear()) label += " " + target.getFullYear()
-  return label
+  var label
+  if (diff === 0) label = "Dziś"
+  else if (diff === 1) label = "Jutro"
+  else if (diff === 2) label = "Pojutrze"
+  else if (diff === -1) label = "Wczoraj"
+  else {
+    label = target.getDate() + " " + MONTH_SHORT_PL[target.getMonth()]
+    if (target.getFullYear() !== base.getFullYear()) label += " " + target.getFullYear()
+  }
+  return dueTime ? (label + " " + dueTime) : label
+}
+
+function normalizeTime(hh, mm, ampm) {
+  var h = Number(hh)
+  var m = Number(mm || 0)
+  if (isNaN(h) || isNaN(m) || m < 0 || m > 59) return ""
+  if (ampm) {
+    var ap = ampm.toLowerCase()
+    if (h < 1 || h > 12) return ""
+    if (ap === "pm" && h !== 12) h += 12
+    if (ap === "am" && h === 12) h = 0
+  } else {
+    if (h < 0 || h > 23) return ""
+  }
+  return pad2(h) + ":" + pad2(m)
 }
 
 function overlaps(spans, start, end) {
@@ -108,10 +126,11 @@ function parseTaskInput(text, todayStr, ignoreDate) {
     raw: text || "",
     cleanTitle: (text || "").trim(),
     dueDate: "",
+    dueTime: "",
     dueHuman: "",
     priority: "",
     labels: [],
-    tokens: [] // { start, end, kind: "date"|"priority"|"label", text, value }
+    tokens: [] // { start, end, kind: "date"|"time"|"priority"|"label", text, value }
   }
   if (!text || text.trim().length === 0) return result
 
@@ -220,6 +239,52 @@ function parseTaskInput(text, todayStr, ignoreDate) {
             kind: "date",
             text: rawText,
             value: result.dueDate
+          })
+          break
+        }
+      }
+    }
+
+    // 1b. Time token: "o 14:30", "14:30", "o 18", "na 9:15", "godz. 16:00", "at 5pm", "6:30pm"
+    var timePatterns = [
+      // Prefixed time: "o 14:30", "o 14.30", "o 14", "na 18", "godz. 9:15", "at 9pm", "@14:30"
+      {
+        re: /(?:(?:o|na|at|godz\.?)\s+|@)(\d{1,2})(?:[:.](\d{2}))?(?:\s*(am|pm))?/gi,
+        resolve: function(m) { return normalizeTime(m[1], m[2], m[3]) }
+      },
+      // Bare HH:MM (with optional am/pm): "14:30", "9:05", "6:30pm"
+      {
+        re: /(\d{1,2}):(\d{2})(?:\s*(am|pm))?/gi,
+        resolve: function(m) { return normalizeTime(m[1], m[2], m[3]) }
+      },
+      // Bare 12h with am/pm: "5pm", "9am"
+      {
+        re: /(\d{1,2})\s*(am|pm)/gi,
+        resolve: function(m) { return normalizeTime(m[1], 0, m[2]) }
+      }
+    ]
+
+    for (var tp = 0; tp < timePatterns.length && !result.dueTime; tp++) {
+      var tpat = timePatterns[tp]
+      tpat.re.lastIndex = 0
+      var tm
+      while ((tm = tpat.re.exec(text)) !== null) {
+        var ts = tm.index
+        var te = ts + tm[0].length
+        if (!hasWordBoundaries(text, ts, te) || overlaps(spans, ts, te)) continue
+        var hhmm = tpat.resolve(tm)
+        if (hhmm) {
+          result.dueTime = hhmm
+          if (!result.dueDate) {
+            result.dueDate = formatIso(base)
+          }
+          result.dueHuman = humanDateLabel(result.dueDate, todayStr, result.dueTime)
+          spans.push({
+            start: ts,
+            end: te,
+            kind: "time",
+            text: tm[0],
+            value: hhmm
           })
           break
         }

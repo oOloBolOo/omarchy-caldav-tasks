@@ -18,6 +18,7 @@ TextField {
 
   function tokenFill(kind, val) {
     if (kind === "date") return withAlpha(urgent, 0.26)
+    if (kind === "time") return withAlpha(Qt.color("#14b8a6"), 0.28)
     if (kind === "priority") {
       if (val === "p1") return withAlpha(urgent, 0.28)
       if (val === "p2") return withAlpha(Qt.color("#f59e0b"), 0.28)
@@ -29,6 +30,7 @@ TextField {
 
   function tokenBorder(kind, val) {
     if (kind === "date") return withAlpha(urgent, 0.70)
+    if (kind === "time") return withAlpha(Qt.color("#14b8a6"), 0.78)
     if (kind === "priority") {
       if (val === "p1") return urgent
       if (val === "p2") return Qt.color("#f59e0b")

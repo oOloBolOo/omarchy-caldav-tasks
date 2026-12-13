@@ -144,11 +144,32 @@ def parse_vtodo(ics: str, href: str = "") -> dict | None:
     priority = ICAL_TO_PRI.get(pri_int, "p4")
 
     due_raw = first("DUE")
+    due_params = props["DUE"][0][0] if "DUE" in props and props["DUE"] else ""
     due_date = None
+    due_time = None
     if due_raw:
-        m = re.match(r"^(\d{4})(\d{2})(\d{2})", due_raw)
-        if m:
-            due_date = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+        mt = re.match(r"^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$", due_raw)
+        if mt:
+            y, mo, da, hh, mm, ss, z = mt.groups()
+            dt_obj = datetime.datetime(int(y), int(mo), int(da), int(hh), int(mm), int(ss))
+            if z == "Z":
+                dt_local = dt_obj.replace(tzinfo=datetime.timezone.utc).astimezone()
+            else:
+                tz_m = re.search(r"TZID=([^;:]+)", due_params, re.IGNORECASE)
+                if tz_m:
+                    try:
+                        from zoneinfo import ZoneInfo
+                        dt_local = dt_obj.replace(tzinfo=ZoneInfo(tz_m.group(1))).astimezone()
+                    except Exception:
+                        dt_local = dt_obj
+                else:
+                    dt_local = dt_obj
+            due_date = dt_local.strftime("%Y-%m-%d")
+            due_time = dt_local.strftime("%H:%M")
+        else:
+            m = re.match(r"^(\d{4})(\d{2})(\d{2})", due_raw)
+            if m:
+                due_date = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
 
     labels: list[str] = []
     for _, cval in props.get("CATEGORIES", []):
@@ -174,6 +195,7 @@ def parse_vtodo(ics: str, href: str = "") -> dict | None:
         "checked": status.upper() == "COMPLETED",
         "priority": priority,
         "dueDate": due_date,
+        "dueTime": due_time,
         "labels": labels,
         "parentId": parent_uid,
         "created": created,
@@ -206,8 +228,16 @@ def build_vtodo(task: dict) -> str:
     if pri_int:
         lines.append(f"PRIORITY:{pri_int}")
     if task.get("dueDate"):
-        d = task["dueDate"].replace("-", "")[:8]
-        lines.append(f"DUE;VALUE=DATE:{d}")
+        due_time = (task.get("dueTime") or "").strip()
+        if due_time and re.match(r"^\d{2}:\d{2}$", due_time):
+            y, mo, da = (int(x) for x in task["dueDate"][:10].split("-"))
+            hh, mm = (int(x) for x in due_time.split(":"))
+            local_tz = datetime.datetime.now().astimezone().tzinfo
+            dt_utc = datetime.datetime(y, mo, da, hh, mm, 0, tzinfo=local_tz).astimezone(datetime.timezone.utc)
+            lines.append(f"DUE:{dt_utc.strftime('%Y%m%dT%H%M%SZ')}")
+        else:
+            d = task["dueDate"].replace("-", "")[:8]
+            lines.append(f"DUE;VALUE=DATE:{d}")
     if task.get("labels"):
         cats = ",".join(ical_escape(x) for x in task["labels"] if x)
         if cats:
@@ -302,7 +332,9 @@ def atomic_write(path: Path, data: str) -> None:
 
 def fetch_all() -> dict:
     base, user, pwd, cols = get_config()
-    today = datetime.date.today().isoformat()
+    now_local = datetime.datetime.now()
+    today = now_local.date().isoformat()
+    now_hhmm = now_local.strftime("%H:%M")
     raw_all: list[dict] = []
     for col in cols:
         for t in fetch_collection(base, user, pwd, col):
@@ -314,7 +346,13 @@ def fetch_all() -> dict:
     out_completed = []
     for t in raw_all:
         due = t.get("dueDate")
+        due_t = t.get("dueTime")
         pid = t.get("parentId")
+        is_overdue = bool(
+            due and (
+                due < today or (due == today and due_t and due_t < now_hhmm)
+            )
+        )
         row = {
             "uid": t["uid"],
             "collection": t["collection"],
@@ -322,7 +360,8 @@ def fetch_all() -> dict:
             "description": t.get("description", ""),
             "priority": t.get("priority", "p4"),
             "dueDate": due,
-            "overdue": bool(due and due < today),
+            "dueTime": due_t,
+            "overdue": is_overdue,
             "dueToday": bool(due and due == today),
             "labels": t.get("labels") or [],
             "parentId": pid,
@@ -338,6 +377,7 @@ def fetch_all() -> dict:
     out_tasks.sort(key=lambda x: (
         pri_rank.get(x["priority"], 4),
         x["dueDate"] or "9999-99-99",
+        x["dueTime"] or "99:99",
         x["summary"].lower(),
     ))
     out_completed.sort(key=lambda x: x.get("completedAt") or "", reverse=True)
@@ -404,7 +444,10 @@ def main() -> int:
             pri = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else "p4"
             labels_raw = sys.argv[5] if len(sys.argv) > 5 else ""
             due = sys.argv[6].strip() if len(sys.argv) > 6 and sys.argv[6].strip() else None
-            desc = sys.argv[7] if len(sys.argv) > 7 else ""
+            due_time = sys.argv[7].strip() if len(sys.argv) > 7 and sys.argv[7].strip() else None
+            desc = sys.argv[8] if len(sys.argv) > 8 else ""
+            if due_time and not due:
+                due = datetime.date.today().isoformat()
             if summary:
                 base, user, pwd, _ = get_config()
                 ensure_collection(base, user, pwd, col)
@@ -414,6 +457,7 @@ def main() -> int:
                     "priority": pri,
                     "labels": [x.strip() for x in labels_raw.split(",") if x.strip()],
                     "dueDate": due,
+                    "dueTime": due_time,
                     "checked": False,
                 })
             print(json.dumps(fetch_all(), ensure_ascii=False))
@@ -434,6 +478,13 @@ def main() -> int:
                 if "dueDate" in patch:
                     d = str(patch["dueDate"] or "").strip()
                     match["dueDate"] = d if d else None
+                if "dueTime" in patch:
+                    tm = str(patch["dueTime"] or "").strip()
+                    match["dueTime"] = tm if tm else None
+                    if match["dueTime"] and not match.get("dueDate"):
+                        match["dueDate"] = datetime.date.today().isoformat()
+                if not match.get("dueDate"):
+                    match["dueTime"] = None
                 if "labels" in patch and isinstance(patch["labels"], list):
                     clean_labels: list[str] = []
                     for x in patch["labels"]:

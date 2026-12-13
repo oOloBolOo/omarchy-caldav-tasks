@@ -6,9 +6,10 @@ Native Quickshell / QML bar widget for **Omarchy** that syncs directly with any 
 
 - **Live Omarchy theme & font** — adapts automatically to your active Omarchy theme.
 - **Priority-grouped list (`P1` – `P4`)** with collapsible groups, indented subtasks, and cross-group `↳ parent` hints.
-- **Todoist-style Polish & English NLP with live inline highlights** — type `Oddać sprawozdanie dziś p1 #studia` or `Dentysta w piątek !2 #zdrowie` and see date, priority, and `#label` tokens highlighted right inside the input field (click `×` on the preview pill to dismiss a parsed date).
+- **Todoist-style Polish & English NLP with live inline highlights** — type `Oddać sprawozdanie dziś o 14:30 p1 #studia` or `Dentysta w piątek 16:00 !2 #zdrowie` and see date, time, priority, and `#label` tokens highlighted right inside the input field (click `×` on the preview pill to dismiss a parsed date/time).
   - Supported dates: `dziś` / `dzis` / `today`, `jutro` / `tomorrow`, `pojutrze`, `za N dni`, `za tydzień`, `weekend`, weekdays (`pon`–`nd` / `w piątek` / `mon`–`sun`), `15 gru` / `15 grudnia`, `14.12`, `2026-12-20`.
-- **Interactive Calendar Date Picker** — Monday-first monthly calendar grid + quick presets (`Dziś`, `Jutro`, `Pojutrze`, `+7 dni`, `Brak`) in both Quick Add and Edit mode.
+  - Supported times: `o 14:30`, `14:30`, `o 18`, `na 9:15`, `godz. 16:00`, `at 5pm`, `6:30pm` (saved in CalDAV as timezone-aware UTC `DUE:YYYYMMDDTHHMMSSZ` for full Tasks.org compatibility).
+- **Interactive Calendar & Time Picker** — Monday-first monthly calendar grid, quick date presets (`Dziś`, `Jutro`, `Pojutrze`, `+7 dni`, `Brak`), and an `HH:MM` time picker (hour/5-min steppers, direct typing, and quick time chips `09:00`–`20:00`) in both Quick Add and Edit mode.
 - **Right-click (PPM) task editing** — edit title (with live NLP), multiline description, priority, due date, and multiple labels right from the bar popup.
 - **Ctrl+Click multi-label filtering** — normal click selects a single label; `Ctrl+Click` combines multiple labels with an instant `LUB` (OR) / `I` (AND) toggle.
 - **Instant Undo + Persistent Completed list** — undo toast right after completing a task plus `Cofnij (N)` synced from CalDAV.

@@ -46,6 +46,7 @@ Panel {
   property string newPriority: "p2"
   property var newLabels: []
   property string newDueDate: ""
+  property string newDueTime: ""
   property bool quickDatePickerOpen: false
   property bool quickIgnoreNlpDate: false
 
@@ -54,6 +55,7 @@ Panel {
   property string editPriority: "p2"
   property var editLabels: []
   property string editDueDate: ""
+  property string editDueTime: ""
   property bool editDatePickerOpen: false
   property bool editIgnoreNlpDate: false
 
@@ -64,8 +66,10 @@ Panel {
   readonly property var editNlp: Nlp.parseTaskInput(editTitleField ? editTitleField.text : "", root.todayStr, root.editIgnoreNlpDate)
 
   readonly property string effectiveNewDue: quickNlp.dueDate !== "" ? quickNlp.dueDate : newDueDate
+  readonly property string effectiveNewTime: quickNlp.dueTime !== "" ? quickNlp.dueTime : newDueTime
   readonly property string effectiveNewPri: quickNlp.priority !== "" ? quickNlp.priority : newPriority
   readonly property string effectiveEditDue: editNlp.dueDate !== "" ? editNlp.dueDate : editDueDate
+  readonly property string effectiveEditTime: editNlp.dueTime !== "" ? editNlp.dueTime : editDueTime
   readonly property string effectiveEditPri: editNlp.priority !== "" ? editNlp.priority : editPriority
 
   function mergeUnique(a, b) {
@@ -347,15 +351,17 @@ Panel {
     if (!title) return
     var col = scopeFilter === "opportunities" ? "opportunities" : "inbox"
     var due = parsed.dueDate !== "" ? parsed.dueDate : newDueDate
+    var dueTime = parsed.dueTime !== "" ? parsed.dueTime : newDueTime
     var pri = parsed.priority !== "" ? parsed.priority : newPriority
     var lbls = mergeUnique(newLabels, parsed.labels)
 
     quickTitle.text = ""
     newDueDate = ""
+    newDueTime = ""
     newLabels = []
     quickDatePickerOpen = false
     quickIgnoreNlpDate = false
-    runMutation(["/usr/bin/python3", root.bridgePath, "add", col, title, pri, lbls.join(","), due])
+    runMutation(["/usr/bin/python3", root.bridgePath, "add", col, title, pri, lbls.join(","), due, dueTime])
   }
 
   function openEditor(taskObj) {
@@ -366,6 +372,7 @@ Panel {
     editDescField.text = taskObj.description || ""
     editPriority = taskObj.priority || "p4"
     editDueDate = taskObj.dueDate || ""
+    editDueTime = taskObj.dueTime || ""
     editLabels = (taskObj.labels || []).slice()
     editDatePickerOpen = false
     editIgnoreNlpDate = false
@@ -391,6 +398,9 @@ Panel {
     var col = editingTask.collection
     var uid = editingTask.uid
     var due = parsed.dueDate !== "" ? parsed.dueDate : editDueDate
+    var dueTime = parsed.dueTime !== "" ? parsed.dueTime : editDueTime
+    if (dueTime && !due) due = root.todayStr
+    if (!due) dueTime = ""
     var pri = parsed.priority !== "" ? parsed.priority : editPriority
     var lbls = mergeUnique(editLabels, parsed.labels)
     var desc = editDescField.text
@@ -404,6 +414,7 @@ Panel {
         t.description = desc
         t.priority = pri
         t.dueDate = due || null
+        t.dueTime = dueTime || null
         t.overdue = !!(due && root.todayStr && due < root.todayStr)
         t.dueToday = !!(due && root.todayStr && due === root.todayStr)
         t.labels = lbls
@@ -417,6 +428,7 @@ Panel {
       description: desc,
       priority: pri,
       dueDate: due,
+      dueTime: dueTime,
       labels: lbls
     })
     closeEditor()
@@ -700,7 +712,7 @@ Panel {
               urgent: root.urgent
               borderCol: root.borderCol
               fontFamily: root.fontFamily
-              placeholderText: "np. Wysłać wniosek dziś p1 #erasmus  (Enter = dodaj)"
+              placeholderText: "np. Wysłać wniosek dziś o 14:30 p1 #erasmus  (Enter = dodaj)"
               onTextEdited: if (text.trim().length === 0) root.quickIgnoreNlpDate = false
               Keys.onReturnPressed: root.submitQuickAdd()
               Keys.onEscapePressed: root.closeQuickAdd()
@@ -723,7 +735,7 @@ Panel {
                 Text {
                   id: qnDueTxt
                   anchors.centerIn: parent
-                  text: "📅 " + root.quickNlp.dueHuman + " (" + root.quickNlp.dueDate + ") ×"
+                  text: "📅 " + root.quickNlp.dueHuman + " (" + root.quickNlp.dueDate + (root.quickNlp.dueTime ? (" " + root.quickNlp.dueTime) : "") + ") ×"
                   color: root.foreground
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption - 2
@@ -828,7 +840,7 @@ Panel {
                   id: qDateBtnTxt
                   anchors.centerIn: parent
                   text: root.effectiveNewDue !== ""
-                    ? ("📅 " + Nlp.humanDateLabel(root.effectiveNewDue, root.todayStr))
+                    ? ("📅 " + Nlp.humanDateLabel(root.effectiveNewDue, root.todayStr, root.effectiveNewTime))
                     : "📅 Termin"
                   color: root.effectiveNewDue !== "" ? root.foreground : root.dim
                   font.family: root.fontFamily
@@ -869,12 +881,13 @@ Panel {
               }
             }
 
-            // Interactive Calendar Date Picker for Quick Add
+            // Interactive Calendar Date + Time Picker for Quick Add
             DatePickerCard {
               id: quickDatePicker
               visible: root.quickDatePickerOpen
               width: parent.width
               selectedDate: root.effectiveNewDue
+              selectedTime: root.effectiveNewTime
               todayStr: root.todayStr
               foreground: root.foreground
               urgent: root.urgent
@@ -883,9 +896,15 @@ Panel {
               fontFamily: root.fontFamily
               onDatePicked: function(isoDate) {
                 root.newDueDate = isoDate
-                if (isoDate === "") root.quickIgnoreNlpDate = true
-                root.quickDatePickerOpen = false
+                if (isoDate === "") {
+                  root.newDueTime = ""
+                  root.quickIgnoreNlpDate = true
+                }
               }
+              onTimePicked: function(hhmm) {
+                root.newDueTime = hhmm
+              }
+              onDoneClicked: root.quickDatePickerOpen = false
             }
 
             // Multi-select labels for Quick Add
@@ -966,7 +985,7 @@ Panel {
               urgent: root.urgent
               borderCol: root.borderCol
               fontFamily: root.fontFamily
-              placeholderText: "Tytuł zadania (możesz dopisać np. jutro, p1, #tag)"
+              placeholderText: "Tytuł zadania (możesz dopisać np. jutro 14:30, p1, #tag)"
               Keys.onReturnPressed: root.saveEdit()
               Keys.onEscapePressed: root.closeEditor()
             }
@@ -988,7 +1007,7 @@ Panel {
                 Text {
                   id: enDueTxt
                   anchors.centerIn: parent
-                  text: "📅 " + root.editNlp.dueHuman + " (" + root.editNlp.dueDate + ") ×"
+                  text: "📅 " + root.editNlp.dueHuman + " (" + root.editNlp.dueDate + (root.editNlp.dueTime ? (" " + root.editNlp.dueTime) : "") + ") ×"
                   color: root.foreground
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption - 2
@@ -1134,7 +1153,7 @@ Panel {
                   id: eDateBtnTxt
                   anchors.centerIn: parent
                   text: root.effectiveEditDue !== ""
-                    ? ("📅 " + Nlp.humanDateLabel(root.effectiveEditDue, root.todayStr))
+                    ? ("📅 " + Nlp.humanDateLabel(root.effectiveEditDue, root.todayStr, root.effectiveEditTime))
                     : "📅 Brak terminu"
                   color: root.effectiveEditDue !== "" ? root.foreground : root.dim
                   font.family: root.fontFamily
@@ -1154,12 +1173,13 @@ Panel {
               Item { Layout.fillWidth: true }
             }
 
-            // Interactive Calendar Date Picker for Edit
+            // Interactive Calendar Date + Time Picker for Edit
             DatePickerCard {
               id: editDatePicker
               visible: root.editDatePickerOpen
               width: parent.width
               selectedDate: root.effectiveEditDue
+              selectedTime: root.effectiveEditTime
               todayStr: root.todayStr
               foreground: root.foreground
               urgent: root.urgent
@@ -1168,9 +1188,15 @@ Panel {
               fontFamily: root.fontFamily
               onDatePicked: function(isoDate) {
                 root.editDueDate = isoDate
-                if (isoDate === "") root.editIgnoreNlpDate = true
-                root.editDatePickerOpen = false
+                if (isoDate === "") {
+                  root.editDueTime = ""
+                  root.editIgnoreNlpDate = true
+                }
               }
+              onTimePicked: function(hhmm) {
+                root.editDueTime = hhmm
+              }
+              onDoneClicked: root.editDatePickerOpen = false
             }
 
             // Multi-select labels for Edit
@@ -1738,7 +1764,7 @@ Panel {
 
                             Text {
                               visible: !!taskWrap.modelData.dueDate
-                              text: (taskWrap.modelData.overdue ? "! " : "") + Nlp.humanDateLabel(taskWrap.modelData.dueDate || "", root.todayStr)
+                              text: (taskWrap.modelData.overdue ? "! " : "") + Nlp.humanDateLabel(taskWrap.modelData.dueDate || "", root.todayStr, taskWrap.modelData.dueTime || "")
                               color: (taskWrap.modelData.overdue || taskWrap.modelData.dueToday) ? root.urgent : root.dim
                               font.family: root.fontFamily
                               font.pixelSize: Style.font.caption - 1
