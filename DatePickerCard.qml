@@ -279,6 +279,7 @@ Rectangle {
           }
 
           MouseArea {
+            id: dayArea
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
