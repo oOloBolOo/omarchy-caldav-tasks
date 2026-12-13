@@ -71,7 +71,24 @@ Panel {
   property bool editDatePickerOpen: false
   property var editIgnoredTokens: []
 
-  readonly property var knownLabels: ["dom", "tech", "studia", "erasmus", "finanse", "konkurs", "projekt", "czeka", "zdrowie", "rodzina", "praca", "sprzedaz"]
+  readonly property var knownLabels: ["dom", "tech", "studia", "erasmus", "finanse", "konkurs", "projekt", "czeka", "zdrowie", "rodzina", "praca", "sprzedaz", "agent", "gotowy-szkic"]
+  readonly property var agentStateLabels: ["agent", "gotowy-szkic", "potrzebuje-info"]
+
+  function agentColor(state) {
+    if (state === "working") return Qt.color("#14b8a6")
+    if (state === "ready") return Qt.color("#10b981")
+    if (state === "needs_info") return Qt.color("#f59e0b")
+    return root.dim
+  }
+
+  function visibleCardLabels(lbls) {
+    var out = []
+    if (!lbls) return out
+    for (var i = 0; i < lbls.length; i++) {
+      if (agentStateLabels.indexOf(lbls[i]) === -1) out.push(lbls[i])
+    }
+    return out
+  }
 
   // Live NLP parsing for Quick Add & Edit Task
   readonly property var quickNlp: Nlp.parseTaskInput(quickTitle ? quickTitle.text : "", root.todayStr, root.quickIgnoredTokens)
@@ -168,6 +185,14 @@ Panel {
     return c
   }
 
+  readonly property int agentTaskCount: {
+    var c = 0
+    for (var i = 0; i < inboxTasks.length; i++) {
+      if ((inboxTasks[i].agentState || "") !== "") c++
+    }
+    return c
+  }
+
   readonly property var availableLabels: {
     var counts = {}
     for (var i = 0; i < allTasks.length; i++) {
@@ -176,7 +201,7 @@ Panel {
       if (scopeFilter !== "opportunities" && t.collection !== "inbox") continue
       for (var j = 0; j < t.labels.length; j++) {
         var l = t.labels[j]
-        if (l === "someday") continue
+        if (l === "someday" || agentStateLabels.indexOf(l) !== -1) continue
         counts[l] = (counts[l] || 0) + 1
       }
     }
@@ -196,9 +221,13 @@ Panel {
         if (t.collection !== "opportunities") continue
       } else {
         if (t.collection !== "inbox") continue
-        if (!showSomeday && t.labels.indexOf("someday") !== -1) continue
-        if (scopeFilter === "due" && !t.dueDate) continue
-        if (scopeFilter === "nodate" && t.dueDate) continue
+        if (scopeFilter === "agent") {
+          if ((t.agentState || "") === "") continue
+        } else {
+          if (!showSomeday && t.labels.indexOf("someday") !== -1) continue
+          if (scopeFilter === "due" && !t.dueDate) continue
+          if (scopeFilter === "nodate" && t.dueDate) continue
+        }
       }
       if (selectedLabels.length > 0) {
         if (labelMatchMode === "and") {
@@ -418,6 +447,32 @@ Panel {
     }
     allTasks = next
     runMutation(["/usr/bin/python3", root.bridgePath, "priority", col, uid, pri])
+  }
+
+  function toggleAgentTask(taskObj) {
+    var col = taskObj.collection
+    var uid = taskObj.uid
+    var turningOn = (taskObj.agentState || "") !== "working"
+    var next = []
+    for (var i = 0; i < allTasks.length; i++) {
+      var t = Object.assign({}, allTasks[i])
+      if (t.uid === uid && t.collection === col) {
+        var lbls = (t.labels || []).slice()
+        if (turningOn) {
+          lbls = lbls.filter(function(x) { return x !== "gotowy-szkic" && x !== "potrzebuje-info" })
+          if (lbls.indexOf("agent") === -1) lbls.push("agent")
+          t.labels = lbls
+          t.agentState = "working"
+          t.agentStatus = "W kolejce — przekazano agentowi"
+        } else {
+          t.labels = lbls.filter(function(x) { return x !== "agent" })
+          t.agentState = ""
+        }
+      }
+      next.push(t)
+    }
+    allTasks = next
+    runMutation(["/usr/bin/python3", root.bridgePath, "agent", col, uid, turningOn ? "on" : "off"])
   }
 
   function openQuickAdd() {
@@ -1709,7 +1764,34 @@ Panel {
           }
 
           Rectangle {
-            visible: root.scopeFilter !== "opportunities" && root.scopeFilter !== "done"
+            visible: root.agentTaskCount > 0
+            width: agScTxt.implicitWidth + Style.space(12)
+            height: Style.space(24)
+            radius: Style.space(6)
+            color: root.scopeFilter === "agent" ? root.withAlpha(Qt.color("#14b8a6"), 0.26) : root.withAlpha(Qt.color("#14b8a6"), 0.10)
+            border.width: 1
+            border.color: root.scopeFilter === "agent" ? Qt.color("#14b8a6") : root.withAlpha(Qt.color("#14b8a6"), 0.45)
+            Text {
+              id: agScTxt
+              anchors.centerIn: parent
+              text: "⊙ Agent (" + root.agentTaskCount + ")"
+              color: root.scopeFilter === "agent" ? root.foreground : Qt.color("#14b8a6")
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              font.weight: Font.DemiBold
+            }
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: {
+                root.scopeFilter = (root.scopeFilter === "agent" ? "inbox" : "agent")
+                root.selectedLabels = []
+              }
+            }
+          }
+
+          Rectangle {
+            visible: root.scopeFilter !== "opportunities" && root.scopeFilter !== "done" && root.scopeFilter !== "agent"
             width: sdTxt.implicitWidth + Style.space(12)
             height: Style.space(24)
             radius: Style.space(6)
@@ -2065,22 +2147,42 @@ Panel {
                         width: parent.width
                         spacing: Style.space(8)
 
-                        // Clickable checkbox
+                        // Clickable checkbox (turns into concentric ⊙ radar while Agent owns the task!)
                         Rectangle {
+                          readonly property string aState: taskWrap.modelData.agentState || ""
                           Layout.alignment: Qt.AlignTop
                           Layout.topMargin: Style.space(2)
                           width: taskWrap.isSub ? Style.space(14) : Style.space(16)
                           height: taskWrap.isSub ? Style.space(14) : Style.space(16)
-                          radius: Style.space(4)
-                          color: cbArea.containsMouse ? root.withAlpha(root.priorityColor(taskWrap.modelData.priority), 0.30) : "transparent"
+                          radius: aState !== "" ? width / 2 : Style.space(4)
+                          color: cbArea.containsMouse
+                            ? root.withAlpha(aState !== "" ? root.agentColor(aState) : root.priorityColor(taskWrap.modelData.priority), 0.30)
+                            : "transparent"
                           border.width: 1.5
-                          border.color: root.priorityColor(taskWrap.modelData.priority)
+                          border.color: aState !== "" ? root.agentColor(aState) : root.priorityColor(taskWrap.modelData.priority)
+
+                          // Ben Louis-style pulsing center dot while agent is working / ready
+                          Rectangle {
+                            visible: parent.aState !== "" && !cbArea.containsMouse
+                            anchors.centerIn: parent
+                            width: Style.space(6)
+                            height: Style.space(6)
+                            radius: width / 2
+                            color: root.agentColor(parent.aState)
+
+                            SequentialAnimation on opacity {
+                              running: parent.parent.aState === "working"
+                              loops: Animation.Infinite
+                              NumberAnimation { from: 1.0; to: 0.25; duration: 750; easing.type: Easing.InOutSine }
+                              NumberAnimation { from: 0.25; to: 1.0; duration: 750; easing.type: Easing.InOutSine }
+                            }
+                          }
 
                           Text {
                             anchors.centerIn: parent
                             visible: cbArea.containsMouse
                             text: "✓"
-                            color: root.priorityColor(taskWrap.modelData.priority)
+                            color: parent.aState !== "" ? root.agentColor(parent.aState) : root.priorityColor(taskWrap.modelData.priority)
                             font.pixelSize: Style.font.caption - 1
                             font.weight: Font.Bold
                           }
@@ -2119,10 +2221,30 @@ Panel {
                             wrapMode: Text.Wrap
                           }
 
+                          // Ben Louis-style 1-line live Agent status right under title
+                          Text {
+                            readonly property string aState: taskWrap.modelData.agentState || ""
+                            readonly property string aStatus: taskWrap.modelData.agentStatus || ""
+                            visible: aState !== "" || aStatus !== ""
+                            width: parent.width
+                            text: {
+                              if (aState === "working") return "⊙ " + (aStatus || "Agent pracuje…")
+                              if (aState === "ready") return "✓ " + (aStatus || "Gotowy szkic — sprawdź")
+                              if (aState === "needs_info") return "? " + (aStatus || "Agent potrzebuje informacji")
+                              return "⊙ " + aStatus
+                            }
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: root.agentColor(aState || "ready")
+                            font.family: root.fontFamily
+                            font.pixelSize: Style.font.caption - 1
+                            font.weight: Font.DemiBold
+                          }
+
                           Flow {
                             width: parent.width
                             spacing: Style.space(5)
-                            visible: !!taskWrap.modelData.dueDate || taskWrap.modelData.labels.length > 0
+                            visible: !!taskWrap.modelData.dueDate || root.visibleCardLabels(taskWrap.modelData.labels).length > 0
 
                             Text {
                               visible: !!taskWrap.modelData.dueDate
@@ -2134,7 +2256,7 @@ Panel {
                             }
 
                             Repeater {
-                              model: taskWrap.modelData.labels
+                              model: root.visibleCardLabels(taskWrap.modelData.labels)
                               Text {
                                 required property string modelData
                                 text: "#" + modelData
@@ -2143,6 +2265,39 @@ Panel {
                                 font.pixelSize: Style.font.caption - 1
                               }
                             }
+                          }
+                        }
+
+                        // Hover-reveal Ben Louis "⊙ Agent" quick-delegate pill
+                        Rectangle {
+                          readonly property bool isWorking: (taskWrap.modelData.agentState || "") === "working"
+                          visible: cardHover.containsMouse || agBtnArea.containsMouse || isWorking
+                          Layout.alignment: Qt.AlignTop
+                          width: agPillTxt.implicitWidth + Style.space(10)
+                          height: Style.space(20)
+                          radius: Style.space(5)
+                          color: isWorking
+                            ? root.withAlpha(Qt.color("#14b8a6"), 0.26)
+                            : (agBtnArea.containsMouse ? root.withAlpha(Qt.color("#14b8a6"), 0.22) : root.withAlpha(root.foreground, 0.08))
+                          border.width: 1
+                          border.color: (isWorking || agBtnArea.containsMouse) ? Qt.color("#14b8a6") : root.borderCol
+
+                          Text {
+                            id: agPillTxt
+                            anchors.centerIn: parent
+                            text: isWorking ? "⊙ …" : "⊙"
+                            color: (isWorking || agBtnArea.containsMouse) ? Qt.color("#14b8a6") : root.dim
+                            font.family: root.fontFamily
+                            font.pixelSize: Style.font.caption - 1
+                            font.weight: Font.Bold
+                          }
+
+                          MouseArea {
+                            id: agBtnArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.toggleAgentTask(taskWrap.modelData)
                           }
                         }
                       }

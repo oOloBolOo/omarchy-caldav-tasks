@@ -331,6 +331,110 @@ def atomic_write(path: Path, data: str) -> None:
         raise
 
 
+def extract_agent_status(desc: str) -> str:
+    """Return the latest 'Agent · ...' status line from task description, if any."""
+    last = ""
+    for line in (desc or "").splitlines():
+        s = line.strip()
+        if s.startswith("Agent · "):
+            last = s[len("Agent · "):].strip()
+        elif s.startswith("Agent: "):
+            last = s[len("Agent: "):].strip()
+    return last
+
+
+def agent_state_for(labels: list[str]) -> str:
+    s = set(labels or [])
+    if "agent" in s:
+        return "working"
+    if "potrzebuje-info" in s:
+        return "needs_info"
+    if "gotowy-szkic" in s:
+        return "ready"
+    return ""
+
+
+def _queue_path() -> Path | None:
+    env = load_env()
+    custom = env.get("CALDAV_QUEUE_FILE", "").strip()
+    p = Path(custom).expanduser() if custom else (Path.home() / "truth" / "queue" / "inbox.yml")
+    return p if p.is_file() else None
+
+
+def enqueue_agent_job(col: str, task: dict) -> bool:
+    """Optionally append a queued agent-task job to ~/truth/queue/inbox.yml (atomic, idempotent)."""
+    qpath = _queue_path()
+    if not qpath:
+        return False
+    try:
+        import yaml  # optional; available on systems with truth/
+    except ImportError:
+        return False
+    data = yaml.safe_load(qpath.read_text(encoding="utf-8")) or {}
+    items = data.get("inbox")
+    if not isinstance(items, list):
+        items = []
+    uid = task["uid"]
+    # Avoid duplicate queued/running job for the same task
+    for it in items:
+        if isinstance(it, dict) and it.get("task_uid") == uid and it.get("status") in ("queued", "running"):
+            return False
+    now_iso = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    slug = re.sub(r"[^a-z0-9]+", "-", uid.lower()).strip("-")[:28] or "task"
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M")
+    summary = (task.get("summary") or "").strip()
+    items.append({
+        "id": f"agent-task-{slug}-{stamp}",
+        "created": now_iso,
+        "needs_host": "linux-laptop",
+        "status": "queued",
+        "kind": "agent-task",
+        "deliver": "telegram",
+        "task_collection": col,
+        "task_uid": uid,
+        "ask": (
+            f"Przejmij zadanie CalDAV ({col}/{uid}): \"{summary}\". "
+            "Przeczytaj pełny opis zadania i powiązane wpisy ~/truth/registry/project/. "
+            "Wykonaj bezpieczne przygotowanie (szkic maila przez draft_reply.py, research, plik/kod przez vibe) "
+            "ALBO jeśli brakuje konkretnego pliku/informacji, przygotuj 1 precyzyjne pytanie. "
+            "Zaktualizuj zadanie przez caldav-tasks update: zdejmij etykietę agent, dodaj gotowy-szkic "
+            "(lub potrzebuje-info) i dopisz przez --append-desc dokładnie 1 linię 'Agent · <krótki status>'. "
+            "NIGDY nie wysyłaj maili, nie kupuj ani nie oznaczaj zadania jako ukończonego. "
+            "Powiadom olo krótko na Telegramie."
+        ),
+    })
+    data["inbox"] = items
+    dumped = yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
+    if not dumped.endswith("\n"):
+        dumped += "\n"
+    atomic_write(qpath, dumped)
+    return True
+
+
+def cancel_queued_agent_job(uid: str) -> None:
+    qpath = _queue_path()
+    if not qpath:
+        return
+    try:
+        import yaml
+    except ImportError:
+        return
+    data = yaml.safe_load(qpath.read_text(encoding="utf-8")) or {}
+    items = data.get("inbox")
+    if not isinstance(items, list):
+        return
+    kept = [
+        it for it in items
+        if not (isinstance(it, dict) and it.get("task_uid") == uid and it.get("status") == "queued")
+    ]
+    if len(kept) != len(items):
+        data["inbox"] = kept
+        dumped = yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
+        if not dumped.endswith("\n"):
+            dumped += "\n"
+        atomic_write(qpath, dumped)
+
+
 def fetch_all() -> dict:
     base, user, pwd, cols = get_config()
     now_local = datetime.datetime.now()
@@ -354,17 +458,21 @@ def fetch_all() -> dict:
                 due < today or (due == today and due_t and due_t < now_hhmm)
             )
         )
+        labels = t.get("labels") or []
+        desc = t.get("description", "")
         row = {
             "uid": t["uid"],
             "collection": t["collection"],
             "summary": t.get("summary", ""),
-            "description": t.get("description", ""),
+            "description": desc,
             "priority": t.get("priority", "p4"),
             "dueDate": due,
             "dueTime": due_t,
             "overdue": is_overdue,
             "dueToday": bool(due and due == today),
-            "labels": t.get("labels") or [],
+            "labels": labels,
+            "agentState": agent_state_for(labels),
+            "agentStatus": extract_agent_status(desc),
             "parentId": pid,
             "parentSummary": summary_by_uid.get(pid, "") if pid else "",
             "completedAt": t.get("completedAt", ""),
@@ -442,6 +550,33 @@ def main() -> int:
                 match["checked"] = False
                 match["status"] = "NEEDS-ACTION"
                 put_task(base, user, pwd, col, match)
+            print(json.dumps(fetch_all(), ensure_ascii=False))
+            return 0
+
+        if cmd == "agent":
+            col, uid = sys.argv[2], sys.argv[3]
+            mode = sys.argv[4].lower() if len(sys.argv) > 4 else "toggle"
+            base, user, pwd, _ = get_config()
+            match = next((t for t in fetch_collection(base, user, pwd, col) if t["uid"] == uid), None)
+            if match:
+                labels = list(match.get("labels") or [])
+                currently_working = "agent" in labels
+                turn_on = (mode == "on") or (mode == "toggle" and not currently_working)
+                if turn_on:
+                    labels = [x for x in labels if x not in ("gotowy-szkic", "potrzebuje-info")]
+                    if "agent" not in labels:
+                        labels.append("agent")
+                    match["labels"] = labels
+                    cur_desc = (match.get("description") or "").rstrip()
+                    status_line = "Agent · W kolejce — przekazano agentowi"
+                    if not cur_desc.endswith(status_line):
+                        match["description"] = f"{cur_desc}\n{status_line}" if cur_desc else status_line
+                    put_task(base, user, pwd, col, match)
+                    enqueue_agent_job(col, match)
+                else:
+                    match["labels"] = [x for x in labels if x != "agent"]
+                    put_task(base, user, pwd, col, match)
+                    cancel_queued_agent_job(uid)
             print(json.dumps(fetch_all(), ensure_ascii=False))
             return 0
 

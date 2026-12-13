@@ -6,6 +6,7 @@ Native Quickshell / QML bar widget for **Omarchy** that syncs directly with any 
 
 - **Live Omarchy theme & font** — adapts automatically to your active Omarchy theme.
 - **Priority-grouped list (`P1` – `P4`)** with collapsible groups, indented subtasks, and cross-group `↳ parent` hints.
+- **One-click `⊙ Agent` delegation & live status** — hover any task and click **`⊙`** to dispatch it to your AI agent queue (`#agent` label + optional `~/truth/queue/inbox.yml` job). The checkbox morphs into a pulsing concentric `⊙` radar icon with a 1-line live status underneath (`W kolejce…` → `✓ Gotowy szkic` / `? Potrzebuje info`), plus a dedicated `⊙ Agent (N)` filter pill.
 - **Instant Search & Filter bar** — opening the task list (`Super + Alt + T` or left-click) automatically focuses the search input; filter by text (Polish diacritic-insensitive), `#label`, and `p1`–`p4` live as you type (`Esc` clears search, second `Esc` closes).
 - **Todoist-style Polish & English NLP with live inline highlights + Backspace dismiss** — type `Oddać sprawozdanie jut o 14:30 p1 #studia` and see date, time, priority, and `#label` tokens boxed right inside the input field. Pressing **Backspace** inside or at the end of a highlighted date/time token cancels the highlight & date while keeping the literal text intact (just like Todoist).
   - Supported dates: `dziś` / `dzis` / `today`, `jutro` / `jut` / `tomorrow`, `pojutrze`, `za N dni`, `za tydzień`, `weekend`, weekdays (`pon`–`nd` / `w piątek` / `mon`–`sun`), `15 gru` / `15 grudnia`, `14.12`, `2026-12-20`.
