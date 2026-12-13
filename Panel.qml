@@ -508,6 +508,21 @@ Panel {
     root.close()
   }
 
+  function replyToAgentTask(taskObj) {
+    if (!taskObj) return
+    sessionOpener.command = [
+      "/usr/bin/python3",
+      root.bridgePath,
+      "reply_task",
+      String(taskObj.uid || ""),
+      String(taskObj.summary || ""),
+      String(taskObj.agentSessionId || ""),
+      String(taskObj.agentStatus || "")
+    ]
+    sessionOpener.running = true
+    root.close()
+  }
+
   function triggerDrainNow() {
     var jid = (root.agentMeta && root.agentMeta.drainJobId) ? String(root.agentMeta.drainJobId) : "85d17550c1e6"
     runMutation(["/usr/bin/python3", root.bridgePath, "drain_now", jid])
@@ -2445,12 +2460,14 @@ Panel {
                           }
                         }
 
-                        // Direct "Sesja ↗" / "Odpowiedz ↗" pill to open Hermes Desktop on this task's active/recent session
+                        // Direct "Sesja ↗" (while working) or "Odpowiedz ↗" (opens interactive chat when ready/needs_info)
                         Rectangle {
                           id: sesPill
                           readonly property string sid: taskWrap.modelData.agentSessionId || ""
-                          readonly property bool needsInfo: (taskWrap.modelData.agentState || "") === "needs_info"
-                          visible: sesPill.sid !== ""
+                          readonly property string aState: taskWrap.modelData.agentState || ""
+                          readonly property bool needsInfo: aState === "needs_info"
+                          readonly property bool isInteractiveReply: aState === "needs_info" || aState === "ready"
+                          visible: sesPill.sid !== "" || sesPill.isInteractiveReply
                           Layout.alignment: Qt.AlignTop
                           width: sesPillTxt.implicitWidth + Style.space(10)
                           height: Style.space(20)
@@ -2464,7 +2481,7 @@ Panel {
                           Text {
                             id: sesPillTxt
                             anchors.centerIn: parent
-                            text: sesPill.needsInfo ? "Odpowiedz ↗" : "Sesja ↗"
+                            text: sesPill.isInteractiveReply ? "Odpowiedz ↗" : "Sesja ↗"
                             color: sesPill.needsInfo ? Qt.color("#f59e0b") : Qt.color("#14b8a6")
                             font.family: root.fontFamily
                             font.pixelSize: Style.font.caption - 1
@@ -2476,7 +2493,13 @@ Panel {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.openAgentSession(sesPill.sid)
+                            onClicked: {
+                              if (sesPill.isInteractiveReply) {
+                                root.replyToAgentTask(taskWrap.modelData)
+                              } else {
+                                root.openAgentSession(sesPill.sid)
+                              }
+                            }
                           }
                         }
 

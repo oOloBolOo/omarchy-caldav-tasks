@@ -629,6 +629,30 @@ def open_hermes_session(session_id: str) -> dict:
         return {"ok": False, "error": str(e)}
 
 
+def open_hermes_reply(uid: str, title: str, session_id: str = "", status: str = "") -> dict:
+    """Open a fresh interactive Hermes Desktop chat pre-filled with the task context (avoids read-only cron sessions)."""
+    params = urllib.parse.urlencode({
+        "uid": str(uid or "").strip(),
+        "title": str(title or "").strip()[:140],
+        "sid": str(session_id or "").strip(),
+        "status": str(status or "").strip()[:160],
+    })
+    uri = f"hermes://open/task-reply?{params}"
+    opener = shutil.which("xdg-open")
+    cmd = [opener, uri] if opener else ["hermes-desktop", uri]
+    try:
+        subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return {"ok": True, "uri": uri}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 def trigger_drain_now(job_id: str = "85d17550c1e6") -> bool:
     hermes_bin = Path.home() / ".local" / "bin" / "hermes"
     exe = str(hermes_bin) if hermes_bin.is_file() else (shutil.which("hermes") or "")
@@ -800,6 +824,14 @@ def main() -> int:
         if cmd == "open_session":
             sid = sys.argv[2] if len(sys.argv) > 2 else ""
             print(json.dumps(open_hermes_session(sid), ensure_ascii=False))
+            return 0
+
+        if cmd == "reply_task":
+            uid = sys.argv[2] if len(sys.argv) > 2 else ""
+            title = sys.argv[3] if len(sys.argv) > 3 else ""
+            sid = sys.argv[4] if len(sys.argv) > 4 else ""
+            status = sys.argv[5] if len(sys.argv) > 5 else ""
+            print(json.dumps(open_hermes_reply(uid, title, sid, status), ensure_ascii=False))
             return 0
 
         if cmd == "drain_now":
