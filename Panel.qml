@@ -2270,23 +2270,24 @@ Panel {
 
                         // Hover-reveal Ben Louis "⊙ Agent" quick-delegate pill
                         Rectangle {
+                          id: agPill
                           readonly property bool isWorking: (taskWrap.modelData.agentState || "") === "working"
-                          visible: cardHover.containsMouse || agBtnArea.containsMouse || isWorking
+                          visible: cardHover.containsMouse || agBtnArea.containsMouse || agPill.isWorking
                           Layout.alignment: Qt.AlignTop
                           width: agPillTxt.implicitWidth + Style.space(10)
                           height: Style.space(20)
                           radius: Style.space(5)
-                          color: isWorking
+                          color: agPill.isWorking
                             ? root.withAlpha(Qt.color("#14b8a6"), 0.26)
                             : (agBtnArea.containsMouse ? root.withAlpha(Qt.color("#14b8a6"), 0.22) : root.withAlpha(root.foreground, 0.08))
                           border.width: 1
-                          border.color: (isWorking || agBtnArea.containsMouse) ? Qt.color("#14b8a6") : root.borderCol
+                          border.color: (agPill.isWorking || agBtnArea.containsMouse) ? Qt.color("#14b8a6") : root.borderCol
 
                           Text {
                             id: agPillTxt
                             anchors.centerIn: parent
-                            text: isWorking ? "⊙ …" : "⊙"
-                            color: (isWorking || agBtnArea.containsMouse) ? Qt.color("#14b8a6") : root.dim
+                            text: agPill.isWorking ? "⊙ …" : "⊙"
+                            color: (agPill.isWorking || agBtnArea.containsMouse) ? Qt.color("#14b8a6") : root.dim
                             font.family: root.fontFamily
                             font.pixelSize: Style.font.caption - 1
                             font.weight: Font.Bold
