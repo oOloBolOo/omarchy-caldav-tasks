@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "olo.tasks",
   "name": "Zadania (CalDAV)",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "author": "olo",
   "license": "MIT",
   "description": "Priority-grouped CalDAV tasks (Radicale / Tasks.org) for the Omarchy bar with Polish/English NLP, inline highlights, calendar date picker, right-click editing, and Ctrl+Click multi-label filtering",

@@ -13,11 +13,11 @@ Native Quickshell / QML bar widget for **Omarchy** that syncs directly with any 
 - **Right-click (PPM) task editing** — edit title (with live NLP), multiline description, priority, due date, and multiple labels right from the bar popup.
 - **Ctrl+Click multi-label filtering** — normal click selects a single label; `Ctrl+Click` combines multiple labels with an instant `LUB` (OR) / `I` (AND) toggle.
 - **Instant Undo + Persistent Completed list** — undo toast right after completing a task plus `Cofnij (N)` synced from CalDAV.
-- **Right-click on bar icon → Mute red urgent indicator** — switches the red P1 badge on the bar to calm neutral/dimmed foreground so it doesn't distract you while focusing (persisted across restarts).
-- **Global shortcuts (Hyprland / IPC):**
-  - `omarchy-shell olo.tasks.actions quickAdd` — opens the popup straight into Quick Add with focus in the NLP input.
-  - `omarchy-shell olo.tasks toggle` — toggles the tasks popup.
-  - `omarchy-shell olo.tasks.actions toggleMute` — toggles bar urgent mute.
+- **Right-click on bar icon → Instant Quick Add** — opens a compact, distraction-free Quick Add card (hides the full backlog and shows only tasks scheduled for the date you are picking, so you can check conflicts at a glance).
+- **Mute red urgent indicator** — click the `🔔 / 🔕` button (or press `M`) inside the popup to switch the red P1 badge on the bar to calm neutral/dimmed foreground (persisted across restarts).
+- **Focused-monitor global shortcuts (Hyprland / multi-monitor safe):**
+  - `~/.config/omarchy/plugins/olo.tasks/summon.sh quickAdd` — opens Quick Add on whichever monitor currently has focus.
+  - `~/.config/omarchy/plugins/olo.tasks/summon.sh toggle` — toggles the full tasks panel on the focused monitor.
 - **In-panel keyboard shortcuts:** `N` / `+` new task, `M` mute bar red alert, `R` refresh, `U` undo, `Esc` close.
 
 ## Install

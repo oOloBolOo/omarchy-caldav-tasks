@@ -23,6 +23,7 @@ Panel {
   readonly property color hoverBg: withAlpha(foreground, 0.14)
   readonly property color borderCol: withAlpha(foreground, 0.18)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property string screenName: (bar && bar.screen && bar.screen.name) ? bar.screen.name : "default"
   readonly property string bridgePath: decodeURIComponent(Qt.resolvedUrl("tasks_bridge.py").toString().replace(/^file:\/\//, ""))
 
   property var allTasks: []
@@ -101,6 +102,24 @@ Panel {
     var base = knownLabels.slice()
     if (editingTask && editingTask.labels) base = mergeUnique(base, editingTask.labels)
     return mergeUnique(base, availableLabels)
+  }
+
+  readonly property var quickAddDayTasks: {
+    if (!quickAddOpen || effectiveNewDue === "") return []
+    var out = []
+    for (var i = 0; i < allTasks.length; i++) {
+      var t = allTasks[i]
+      if (t.collection !== "inbox") continue
+      if (t.dueDate === effectiveNewDue) out.push(t)
+    }
+    var priRank = { p1: 1, p2: 2, p3: 3, p4: 4 }
+    out.sort(function(a, b) {
+      var ta = a.dueTime || "99:99"
+      var tb = b.dueTime || "99:99"
+      if (ta !== tb) return ta < tb ? -1 : 1
+      return (priRank[a.priority] || 4) - (priRank[b.priority] || 4)
+    })
+    return out
   }
 
   readonly property var inboxTasks: {
@@ -275,8 +294,13 @@ Panel {
   }
 
   function openQuickAddFromShortcut() {
-    if (!root.opened) root.open()
+    if (root.opened && root.quickAddOpen) {
+      root.close()
+      return
+    }
     root.openQuickAdd()
+    if (!root.opened) root.open()
+    Qt.callLater(function() { quickTitle.forceActiveFocus() })
   }
 
   function syncNow() {
@@ -367,6 +391,24 @@ Panel {
     var dueTime = parsed.dueTime !== "" ? parsed.dueTime : newDueTime
     var pri = parsed.priority !== "" ? parsed.priority : newPriority
     var lbls = mergeUnique(newLabels, parsed.labels)
+
+    // Optimistic local insert so the day preview reflects the new task immediately
+    var next = allTasks.slice()
+    next.push({
+      uid: "tmp-" + Date.now(),
+      collection: col,
+      summary: title,
+      description: "",
+      priority: pri,
+      dueDate: due || null,
+      dueTime: dueTime || null,
+      overdue: false,
+      dueToday: !!(due && root.todayStr && due === root.todayStr),
+      labels: lbls,
+      parentId: null,
+      parentSummary: ""
+    })
+    allTasks = next
 
     quickTitle.text = ""
     newDueDate = ""
@@ -471,7 +513,13 @@ Panel {
 
   onOpenedChanged: if (opened) {
     syncNow()
-    if (!quickAddOpen && !editingTask) Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+    if (quickAddOpen) Qt.callLater(function() { quickTitle.forceActiveFocus() })
+    else if (!editingTask) Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+  } else {
+    quickAddOpen = false
+    quickDatePickerOpen = false
+    editingTask = null
+    editDatePickerOpen = false
   }
 
   Process {
@@ -486,7 +534,21 @@ Panel {
   }
 
   IpcHandler {
-    target: "olo.tasks.actions"
+    target: "olo.tasks." + root.screenName
+    function open(): void {
+      root.quickAddOpen = false
+      root.open()
+    }
+    function close(): void { root.close() }
+    function toggle(): void {
+      if (root.opened && root.quickAddOpen) {
+        root.quickAddOpen = false
+        Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+      } else {
+        root.quickAddOpen = false
+        root.toggle()
+      }
+    }
     function quickAdd(): void { root.openQuickAddFromShortcut() }
     function toggleMute(): void { root.toggleMute() }
   }
@@ -530,7 +592,7 @@ Panel {
     bar: root.bar
     active: !root.muted && root.p1Count > 0
     dimmed: root.inboxTasks.length === 0 || root.muted
-    tooltipText: (root.muted ? "Zadania (wyciszone · PPM włącza alert): " : "Zadania (PPM = wycisz czerwony): ") + root.p1Count + " pilnych (P1) · " + root.inboxTasks.length + " aktywnych"
+    tooltipText: "Zadania (LPM = lista · PPM = dodaj" + (root.muted ? " · wyciszone" : "") + "): " + root.p1Count + " pilnych (P1) · " + root.inboxTasks.length + " aktywnych"
     iconComponent: Component {
       Item {
         Canvas {
@@ -556,8 +618,12 @@ Panel {
       }
     }
     onPressed: function(buttonCode) {
-      if (buttonCode === Qt.RightButton) root.toggleMute()
-      else root.toggle()
+      if (buttonCode === Qt.RightButton) {
+        root.openQuickAddFromShortcut()
+      } else {
+        if (root.opened && root.quickAddOpen) root.quickAddOpen = false
+        else { root.quickAddOpen = false; root.toggle() }
+      }
     }
   }
 
@@ -583,8 +649,12 @@ Panel {
       font.weight: root.muted ? Font.Normal : Font.DemiBold
     }
     onPressed: function(buttonCode) {
-      if (buttonCode === Qt.RightButton) root.toggleMute()
-      else root.toggle()
+      if (buttonCode === Qt.RightButton) {
+        root.openQuickAddFromShortcut()
+      } else {
+        if (root.opened && root.quickAddOpen) root.quickAddOpen = false
+        else { root.quickAddOpen = false; root.toggle() }
+      }
     }
   }
 
@@ -597,7 +667,9 @@ Panel {
     focusTarget: keyCatcher
     contentWidth: panel.fittedContentWidth(Style.space(450))
     contentHeight: panel.fittedContentHeight(
-      headerCol.implicitHeight + Math.min(Style.space(520), Math.max(Style.space(170), listCol.implicitHeight + Style.space(16))) + Style.space(28),
+      root.quickAddOpen
+        ? (headerCol.implicitHeight + Style.space(20))
+        : (headerCol.implicitHeight + Math.min(Style.space(520), Math.max(Style.space(170), listCol.implicitHeight + Style.space(16))) + Style.space(28)),
       panel.screenH > 0 ? panel.screenH * 0.85 : Style.space(680)
     )
 
@@ -631,18 +703,22 @@ Panel {
 
         PanelHero {
           width: parent.width
-          title: "Zadania"
-          meta: (root.loading ? "Synchronizacja…" : (root.p1Count + " pilnych · " + root.filteredTasks.length + " widocznych" + (root.updatedAt ? " · " + root.updatedAt : "")))
+          title: root.quickAddOpen ? "Nowe zadanie" : "Zadania"
+          meta: root.quickAddOpen
+            ? (root.effectiveNewDue !== ""
+                ? ("Termin: " + Nlp.humanDateLabel(root.effectiveNewDue, root.todayStr, root.effectiveNewTime))
+                : "Wpisz np. jut o 18 p1 #dom")
+            : (root.loading ? "Synchronizacja…" : (root.p1Count + " pilnych · " + root.filteredTasks.length + " widocznych" + (root.updatedAt ? " · " + root.updatedAt : "")))
           foreground: root.foreground
           fontFamily: root.fontFamily
           trailingControl: Component {
             Row {
               spacing: Style.space(6)
               PanelActionButton {
-                iconText: "+"
+                iconText: root.quickAddOpen ? "≡" : "+"
                 foreground: root.quickAddOpen ? root.urgent : root.foreground
                 fontFamily: root.fontFamily
-                tooltipText: "Dodaj zadanie (N)"
+                tooltipText: root.quickAddOpen ? "Pokaż wszystkie zadania" : "Dodaj zadanie (N / PPM)"
                 onClicked: {
                   if (root.quickAddOpen) root.closeQuickAdd()
                   else root.openQuickAdd()
@@ -652,7 +728,7 @@ Panel {
                 iconText: root.muted ? "🔕" : "🔔"
                 foreground: root.muted ? root.dim : root.foreground
                 fontFamily: root.fontFamily
-                tooltipText: root.muted ? "Włącz czerwony alert na pasku (M / PPM)" : "Wycisz czerwony alert na pasku (M / PPM)"
+                tooltipText: root.muted ? "Włącz czerwony alert na pasku (M)" : "Wycisz czerwony alert na pasku (M)"
                 onClicked: root.toggleMute()
               }
               PanelActionButton {
@@ -668,7 +744,7 @@ Panel {
 
         // Instant Undo banner right after checking off a task
         Rectangle {
-          visible: root.lastJustCompleted !== null && root.scopeFilter !== "done"
+          visible: !root.quickAddOpen && root.lastJustCompleted !== null && root.scopeFilter !== "done"
           width: parent.width
           height: Style.space(28)
           radius: Style.space(6)
@@ -965,6 +1041,117 @@ Panel {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
                     onClicked: root.newLabels = root.toggleInArray(root.newLabels, modelData)
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // Day schedule preview in Quick Add mode (ONLY tasks for the chosen day!)
+        Rectangle {
+          visible: root.quickAddOpen && root.effectiveNewDue !== ""
+          width: parent.width
+          implicitHeight: dayPrevCol.implicitHeight + Style.space(14)
+          radius: Style.space(8)
+          color: root.withAlpha(root.foreground, 0.05)
+          border.width: 1
+          border.color: root.borderCol
+
+          Column {
+            id: dayPrevCol
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: Style.space(7)
+            spacing: Style.space(4)
+
+            RowLayout {
+              width: parent.width
+              Text {
+                Layout.fillWidth: true
+                text: "Na " + Nlp.humanDateLabel(root.effectiveNewDue, root.todayStr) + " (" + root.effectiveNewDue + ")"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.weight: Font.DemiBold
+              }
+              Text {
+                text: String(root.quickAddDayTasks.length)
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.weight: Font.DemiBold
+              }
+            }
+
+            Text {
+              visible: root.quickAddDayTasks.length === 0
+              width: parent.width
+              text: "Wolny dzień — brak zaplanowanych zadań."
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+
+            Flickable {
+              visible: root.quickAddDayTasks.length > 0
+              width: parent.width
+              height: Math.min(Style.space(180), dayItemsCol.implicitHeight)
+              contentWidth: width
+              contentHeight: dayItemsCol.implicitHeight
+              clip: true
+              boundsBehavior: Flickable.StopAtBounds
+              ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+              Column {
+                id: dayItemsCol
+                width: parent.width
+                spacing: Style.space(3)
+
+                Repeater {
+                  model: root.quickAddDayTasks
+                  Rectangle {
+                    required property var modelData
+                    width: dayItemsCol.width
+                    implicitHeight: dRow.implicitHeight + Style.space(8)
+                    radius: Style.space(5)
+                    color: root.subtleBg
+
+                    RowLayout {
+                      id: dRow
+                      anchors.left: parent.left
+                      anchors.right: parent.right
+                      anchors.top: parent.top
+                      anchors.margins: Style.space(4)
+                      spacing: Style.space(6)
+
+                      Rectangle {
+                        width: Style.space(7)
+                        height: Style.space(7)
+                        radius: Style.space(4)
+                        color: root.priorityColor(modelData.priority)
+                      }
+
+                      Text {
+                        visible: !!(modelData.dueTime)
+                        text: modelData.dueTime || ""
+                        color: Qt.color("#14b8a6")
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption - 1
+                        font.weight: Font.DemiBold
+                      }
+
+                      Text {
+                        Layout.fillWidth: true
+                        text: modelData.summary
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: root.foreground
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                      }
+                    }
                   }
                 }
               }
@@ -1341,6 +1528,7 @@ Panel {
 
         // Scope filter pills
         Flow {
+          visible: !root.quickAddOpen
           width: parent.width
           spacing: Style.space(5)
           Repeater {
@@ -1427,7 +1615,7 @@ Panel {
 
         // Multi-label filter pills (Click = single, Ctrl+Click = combine multiple!)
         Flow {
-          visible: root.availableLabels.length > 0 && root.scopeFilter !== "done"
+          visible: !root.quickAddOpen && root.availableLabels.length > 0 && root.scopeFilter !== "done"
           width: parent.width
           spacing: Style.space(4)
 
@@ -1523,9 +1711,10 @@ Panel {
         }
       }
 
-      // Main scrollable area
+      // Main scrollable area (hidden in focused Quick Add mode)
       Flickable {
         id: listView
+        visible: !root.quickAddOpen
         anchors.top: headerCol.bottom
         anchors.topMargin: Style.space(10)
         anchors.left: parent.left
