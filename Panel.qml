@@ -23,7 +23,17 @@ Panel {
   readonly property color hoverBg: withAlpha(foreground, 0.14)
   readonly property color borderCol: withAlpha(foreground, 0.18)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
-  readonly property string screenName: (bar && bar.screen && bar.screen.name) ? bar.screen.name : "default"
+  readonly property string screenName: {
+    if (root.QsWindow && root.QsWindow.window && root.QsWindow.window.screen && root.QsWindow.window.screen.name)
+      return root.QsWindow.window.screen.name
+    if (bar && bar.screen && bar.screen.name)
+      return bar.screen.name
+    if (bar && bar.modelData && bar.modelData.name)
+      return bar.modelData.name
+    if (panel && panel.screen && panel.screen.name)
+      return panel.screen.name
+    return "default"
+  }
   readonly property string bridgePath: decodeURIComponent(Qt.resolvedUrl("tasks_bridge.py").toString().replace(/^file:\/\//, ""))
 
   property var allTasks: []
@@ -534,6 +544,7 @@ Panel {
   }
 
   IpcHandler {
+    enabled: root.screenName !== "default"
     target: "olo.tasks." + root.screenName
     function open(): void {
       root.quickAddOpen = false
