@@ -1,0 +1,1850 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Quickshell
+import Quickshell.Io
+import qs.Commons
+import qs.Ui
+import "NlpParser.js" as Nlp
+
+Panel {
+  id: root
+  moduleName: "olo.tasks"
+  ipcTarget: "olo.tasks"
+
+  function withAlpha(c, a) {
+    return Qt.rgba(c.r, c.g, c.b, a)
+  }
+
+  readonly property color foreground: (bar && bar.foreground) ? bar.foreground : (Color.foreground ? Color.foreground : Qt.color("#e5e7eb"))
+  readonly property color urgent: (bar && bar.urgent) ? bar.urgent : (Color.urgent ? Color.urgent : Qt.color("#ef4444"))
+  readonly property color dim: withAlpha(foreground, 0.58)
+  readonly property color subtleBg: withAlpha(foreground, 0.08)
+  readonly property color hoverBg: withAlpha(foreground, 0.14)
+  readonly property color borderCol: withAlpha(foreground, 0.18)
+  readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property string bridgePath: decodeURIComponent(Qt.resolvedUrl("tasks_bridge.py").toString().replace(/^file:\/\//, ""))
+
+  property var allTasks: []
+  property var completedTasks: []
+  property var lastJustCompleted: null
+  property string todayStr: ""
+  property string updatedAt: ""
+  property string errorText: ""
+  property bool loading: false
+
+  // Filters & view state
+  property string scopeFilter: "inbox" // inbox | due | nodate | opportunities | done
+  property var selectedLabels: []      // multi-label filter (Click = single, Ctrl+Click = multi)
+  property string labelMatchMode: "or" // "or" (LUB) | "and" (I)
+  property bool showSomeday: false
+  property bool quickAddOpen: false
+  property string expandedUid: ""
+  property var collapsedGroups: ({ "p4": true })
+
+  // Quick-add state
+  property string newPriority: "p2"
+  property var newLabels: []
+  property string newDueDate: ""
+  property bool quickDatePickerOpen: false
+  property bool quickIgnoreNlpDate: false
+
+  // Right-click (PPM) Edit Task state
+  property var editingTask: null
+  property string editPriority: "p2"
+  property var editLabels: []
+  property string editDueDate: ""
+  property bool editDatePickerOpen: false
+  property bool editIgnoreNlpDate: false
+
+  readonly property var knownLabels: ["dom", "tech", "studia", "erasmus", "finanse", "konkurs", "projekt", "czeka", "zdrowie", "rodzina", "praca", "sprzedaz"]
+
+  // Live NLP parsing for Quick Add & Edit Task
+  readonly property var quickNlp: Nlp.parseTaskInput(quickTitle ? quickTitle.text : "", root.todayStr, root.quickIgnoreNlpDate)
+  readonly property var editNlp: Nlp.parseTaskInput(editTitleField ? editTitleField.text : "", root.todayStr, root.editIgnoreNlpDate)
+
+  readonly property string effectiveNewDue: quickNlp.dueDate !== "" ? quickNlp.dueDate : newDueDate
+  readonly property string effectiveNewPri: quickNlp.priority !== "" ? quickNlp.priority : newPriority
+  readonly property string effectiveEditDue: editNlp.dueDate !== "" ? editNlp.dueDate : editDueDate
+  readonly property string effectiveEditPri: editNlp.priority !== "" ? editNlp.priority : editPriority
+
+  function mergeUnique(a, b) {
+    var out = []
+    for (var i = 0; i < a.length; i++) if (a[i] && out.indexOf(a[i]) === -1) out.push(a[i])
+    for (var j = 0; j < b.length; j++) if (b[j] && out.indexOf(b[j]) === -1) out.push(b[j])
+    return out
+  }
+
+  function toggleInArray(arr, item) {
+    var next = arr.slice()
+    var idx = next.indexOf(item)
+    if (idx === -1) next.push(item)
+    else next.splice(idx, 1)
+    return next
+  }
+
+  function clickFilterLabel(lbl, ctrlPressed) {
+    if (ctrlPressed) {
+      selectedLabels = toggleInArray(selectedLabels, lbl)
+    } else {
+      if (selectedLabels.length === 1 && selectedLabels[0] === lbl) selectedLabels = []
+      else selectedLabels = [lbl]
+    }
+  }
+
+  readonly property var editorLabelChoices: {
+    var base = knownLabels.slice()
+    if (editingTask && editingTask.labels) base = mergeUnique(base, editingTask.labels)
+    return mergeUnique(base, availableLabels)
+  }
+
+  readonly property var inboxTasks: {
+    var out = []
+    for (var i = 0; i < allTasks.length; i++) {
+      if (allTasks[i].collection === "inbox") out.push(allTasks[i])
+    }
+    return out
+  }
+
+  readonly property int p1Count: {
+    var c = 0
+    for (var i = 0; i < inboxTasks.length; i++) {
+      var t = inboxTasks[i]
+      if (t.priority === "p1" && t.labels.indexOf("someday") === -1) c++
+    }
+    return c
+  }
+
+  readonly property var availableLabels: {
+    var counts = {}
+    for (var i = 0; i < allTasks.length; i++) {
+      var t = allTasks[i]
+      if (scopeFilter === "opportunities" && t.collection !== "opportunities") continue
+      if (scopeFilter !== "opportunities" && t.collection !== "inbox") continue
+      for (var j = 0; j < t.labels.length; j++) {
+        var l = t.labels[j]
+        if (l === "someday") continue
+        counts[l] = (counts[l] || 0) + 1
+      }
+    }
+    var keys = Object.keys(counts)
+    keys.sort(function(a, b) { return counts[b] - counts[a] })
+    return keys
+  }
+
+  readonly property var filteredTasks: {
+    if (scopeFilter === "done") return []
+    var out = []
+    for (var i = 0; i < allTasks.length; i++) {
+      var t = allTasks[i]
+      if (scopeFilter === "opportunities") {
+        if (t.collection !== "opportunities") continue
+      } else {
+        if (t.collection !== "inbox") continue
+        if (!showSomeday && t.labels.indexOf("someday") !== -1) continue
+        if (scopeFilter === "due" && !t.dueDate) continue
+        if (scopeFilter === "nodate" && t.dueDate) continue
+      }
+      if (selectedLabels.length > 0) {
+        if (labelMatchMode === "and") {
+          var allMatch = true
+          for (var a = 0; a < selectedLabels.length; a++) {
+            if (t.labels.indexOf(selectedLabels[a]) === -1) { allMatch = false; break }
+          }
+          if (!allMatch) continue
+        } else {
+          var anyMatch = false
+          for (var o = 0; o < selectedLabels.length; o++) {
+            if (t.labels.indexOf(selectedLabels[o]) !== -1) { anyMatch = true; break }
+          }
+          if (!anyMatch) continue
+        }
+      }
+      out.push(t)
+    }
+    return out
+  }
+
+  function orderWithSubtasks(items) {
+    var inGroup = {}
+    for (var i = 0; i < items.length; i++) inGroup[items[i].uid] = true
+
+    var childrenByParent = {}
+    var roots = []
+    for (var j = 0; j < items.length; j++) {
+      var it = items[j]
+      if (it.parentId && inGroup[it.parentId]) {
+        if (!childrenByParent[it.parentId]) childrenByParent[it.parentId] = []
+        childrenByParent[it.parentId].push(it)
+      } else {
+        roots.push(it)
+      }
+    }
+
+    var ordered = []
+    for (var r = 0; r < roots.length; r++) {
+      var rootItem = roots[r]
+      var isCrossSub = !!(rootItem.parentId && !inGroup[rootItem.parentId])
+      ordered.push(Object.assign({}, rootItem, {
+        isSubtask: false,
+        showParentHint: isCrossSub && !!(rootItem.parentSummary)
+      }))
+      var kids = childrenByParent[rootItem.uid]
+      if (kids) {
+        for (var k = 0; k < kids.length; k++) {
+          ordered.push(Object.assign({}, kids[k], {
+            isSubtask: true,
+            showParentHint: false
+          }))
+        }
+      }
+    }
+    return ordered
+  }
+
+  readonly property var priorityGroups: {
+    var defs = [
+      { key: "p1", title: "P1 · PILNE", raw: [] },
+      { key: "p2", title: "P2 · WAŻNE", raw: [] },
+      { key: "p3", title: "P3 · NORMALNE", raw: [] },
+      { key: "p4", title: "P4 · NISKI", raw: [] }
+    ]
+    var map = { p1: defs[0], p2: defs[1], p3: defs[2], p4: defs[3] }
+    for (var i = 0; i < filteredTasks.length; i++) {
+      var t = filteredTasks[i]
+      var g = map[t.priority] || defs[3]
+      g.raw.push(t)
+    }
+    var visible = []
+    for (var k = 0; k < defs.length; k++) {
+      if (defs[k].raw.length > 0) {
+        visible.push({
+          key: defs[k].key,
+          title: defs[k].title,
+          items: orderWithSubtasks(defs[k].raw)
+        })
+      }
+    }
+    return visible
+  }
+
+  function priorityColor(pri) {
+    if (pri === "p1") return root.urgent
+    if (pri === "p2") return Qt.color("#f59e0b")
+    if (pri === "p3") return Qt.color("#60a5fa")
+    return root.dim
+  }
+
+  function isCollapsed(key) {
+    return collapsedGroups[key] === true
+  }
+
+  function toggleGroup(key) {
+    var next = Object.assign({}, collapsedGroups)
+    next[key] = !next[key]
+    collapsedGroups = next
+  }
+
+  function applyPayload(raw) {
+    try {
+      var d = JSON.parse(raw)
+      if (d && d.ok) {
+        root.allTasks = d.tasks || []
+        if (Array.isArray(d.completed)) root.completedTasks = d.completed
+        root.todayStr = d.today || ""
+        root.updatedAt = d.updatedAt || ""
+        root.errorText = ""
+      } else if (d && d.error) {
+        root.errorText = String(d.error)
+      }
+    } catch (e) {
+      root.errorText = "JSON parse error"
+    }
+  }
+
+  function syncNow() {
+    if (worker.running) return
+    root.loading = true
+    worker.command = ["/usr/bin/python3", root.bridgePath, "fetch"]
+    worker.running = true
+  }
+
+  function loadCachedThenSync() {
+    if (cacheLoader.running) return
+    cacheLoader.command = ["/usr/bin/python3", root.bridgePath, "cached"]
+    cacheLoader.running = true
+  }
+
+  function completeTask(taskObj) {
+    var col = taskObj.collection
+    var uid = taskObj.uid
+    if (editingTask && editingTask.uid === uid) closeEditor()
+    lastJustCompleted = taskObj
+    var hist = [taskObj]
+    for (var h = 0; h < completedTasks.length && hist.length < 25; h++) {
+      if (completedTasks[h].uid !== uid) hist.push(completedTasks[h])
+    }
+    completedTasks = hist
+
+    var next = []
+    for (var i = 0; i < allTasks.length; i++) {
+      if (!(allTasks[i].uid === uid && allTasks[i].collection === col)) next.push(allTasks[i])
+    }
+    allTasks = next
+    if (expandedUid === uid) expandedUid = ""
+    runMutation(["/usr/bin/python3", root.bridgePath, "complete", col, uid])
+  }
+
+  function undoCompleteTask(taskObj) {
+    var col = taskObj.collection
+    var uid = taskObj.uid
+    if (lastJustCompleted && lastJustCompleted.uid === uid) lastJustCompleted = null
+    var hist = []
+    for (var h = 0; h < completedTasks.length; h++) {
+      if (completedTasks[h].uid !== uid) hist.push(completedTasks[h])
+    }
+    completedTasks = hist
+
+    var next = allTasks.slice()
+    next.push(taskObj)
+    allTasks = next
+    if (scopeFilter === "done" && completedTasks.length === 0) scopeFilter = "inbox"
+    runMutation(["/usr/bin/python3", root.bridgePath, "uncomplete", col, uid])
+  }
+
+  function setTaskPriority(col, uid, pri) {
+    var next = []
+    for (var i = 0; i < allTasks.length; i++) {
+      var t = Object.assign({}, allTasks[i])
+      if (t.uid === uid && t.collection === col) t.priority = pri
+      next.push(t)
+    }
+    allTasks = next
+    runMutation(["/usr/bin/python3", root.bridgePath, "priority", col, uid, pri])
+  }
+
+  function openQuickAdd() {
+    editingTask = null
+    editDatePickerOpen = false
+    quickAddOpen = true
+    quickIgnoreNlpDate = false
+    if (newLabels.length === 0 && selectedLabels.length > 0) {
+      newLabels = selectedLabels.slice()
+    }
+    Qt.callLater(function() { quickTitle.forceActiveFocus() })
+  }
+
+  function closeQuickAdd() {
+    quickAddOpen = false
+    quickDatePickerOpen = false
+    quickIgnoreNlpDate = false
+    keyCatcher.forceActiveFocus()
+  }
+
+  function submitQuickAdd() {
+    var parsed = quickNlp
+    var title = parsed.cleanTitle || quickTitle.text.trim()
+    if (!title) return
+    var col = scopeFilter === "opportunities" ? "opportunities" : "inbox"
+    var due = parsed.dueDate !== "" ? parsed.dueDate : newDueDate
+    var pri = parsed.priority !== "" ? parsed.priority : newPriority
+    var lbls = mergeUnique(newLabels, parsed.labels)
+
+    quickTitle.text = ""
+    newDueDate = ""
+    newLabels = []
+    quickDatePickerOpen = false
+    quickIgnoreNlpDate = false
+    runMutation(["/usr/bin/python3", root.bridgePath, "add", col, title, pri, lbls.join(","), due])
+  }
+
+  function openEditor(taskObj) {
+    quickAddOpen = false
+    quickDatePickerOpen = false
+    editingTask = taskObj
+    editTitleField.text = taskObj.summary || ""
+    editDescField.text = taskObj.description || ""
+    editPriority = taskObj.priority || "p4"
+    editDueDate = taskObj.dueDate || ""
+    editLabels = (taskObj.labels || []).slice()
+    editDatePickerOpen = false
+    editIgnoreNlpDate = false
+    editDatePicker.syncViewToSelected()
+    Qt.callLater(function() {
+      editTitleField.forceActiveFocus()
+      editTitleField.cursorPosition = editTitleField.text.length
+    })
+  }
+
+  function closeEditor() {
+    editingTask = null
+    editDatePickerOpen = false
+    editIgnoreNlpDate = false
+    keyCatcher.forceActiveFocus()
+  }
+
+  function saveEdit() {
+    if (!editingTask) return
+    var parsed = editNlp
+    var title = parsed.cleanTitle || editTitleField.text.trim()
+    if (!title) return
+    var col = editingTask.collection
+    var uid = editingTask.uid
+    var due = parsed.dueDate !== "" ? parsed.dueDate : editDueDate
+    var pri = parsed.priority !== "" ? parsed.priority : editPriority
+    var lbls = mergeUnique(editLabels, parsed.labels)
+    var desc = editDescField.text
+
+    // Optimistic local update
+    var next = []
+    for (var i = 0; i < allTasks.length; i++) {
+      var t = Object.assign({}, allTasks[i])
+      if (t.uid === uid && t.collection === col) {
+        t.summary = title
+        t.description = desc
+        t.priority = pri
+        t.dueDate = due || null
+        t.overdue = !!(due && root.todayStr && due < root.todayStr)
+        t.dueToday = !!(due && root.todayStr && due === root.todayStr)
+        t.labels = lbls
+      }
+      next.push(t)
+    }
+    allTasks = next
+
+    var payload = JSON.stringify({
+      summary: title,
+      description: desc,
+      priority: pri,
+      dueDate: due,
+      labels: lbls
+    })
+    closeEditor()
+    runMutation(["/usr/bin/python3", root.bridgePath, "edit", col, uid, payload])
+  }
+
+  property var pendingQueue: []
+  function runMutation(cmd) {
+    if (worker.running) {
+      var q = pendingQueue.slice()
+      q.push(cmd)
+      pendingQueue = q
+      return
+    }
+    root.loading = true
+    worker.command = cmd
+    worker.running = true
+  }
+
+  implicitWidth: barBtn.implicitWidth + (barCount.visible ? barCount.implicitWidth : 0)
+  implicitHeight: barBtn.implicitHeight
+
+  Component.onCompleted: {
+    loadCachedThenSync()
+    syncNow()
+  }
+
+  onOpenedChanged: if (opened) {
+    syncNow()
+    if (!quickAddOpen && !editingTask) Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+  }
+
+  Process {
+    id: cacheLoader
+    stdout: StdioCollector {
+      onStreamFinished: if (text.trim().length > 0) root.applyPayload(text)
+    }
+  }
+
+  Process {
+    id: worker
+    stdout: StdioCollector {
+      onStreamFinished: if (text.trim().length > 0) root.applyPayload(text)
+    }
+    onExited: {
+      root.loading = false
+      if (root.pendingQueue.length > 0) {
+        var next = root.pendingQueue[0]
+        root.pendingQueue = root.pendingQueue.slice(1)
+        Qt.callLater(function() { root.runMutation(next) })
+      }
+    }
+  }
+
+  Timer {
+    interval: Math.max(30, Number(root.setting("refreshSeconds", 120))) * 1000
+    running: true
+    repeat: true
+    onTriggered: root.syncNow()
+  }
+
+  TextMetrics {
+    id: countMetrics
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.body
+    font.weight: Font.DemiBold
+    text: String(root.p1Count > 0 ? root.p1Count : root.inboxTasks.length)
+  }
+
+  BarIconButton {
+    id: barBtn
+    anchors.left: parent.left
+    anchors.top: parent.top
+    anchors.bottom: parent.bottom
+    width: implicitWidth
+    bar: root.bar
+    active: root.p1Count > 0
+    dimmed: root.inboxTasks.length === 0
+    tooltipText: "Zadania: " + root.p1Count + " pilnych (P1) · " + root.inboxTasks.length + " aktywnych"
+    iconComponent: Component {
+      Item {
+        Canvas {
+          anchors.centerIn: parent
+          width: Style.space(13)
+          height: Style.space(13)
+          property color strokeCol: root.p1Count > 0 ? root.urgent : barBtn.foreground
+          onStrokeColChanged: requestPaint()
+          onPaint: {
+            var ctx = getContext("2d")
+            ctx.clearRect(0, 0, width, height)
+            ctx.strokeStyle = strokeCol
+            ctx.lineWidth = 1.8
+            ctx.lineCap = "round"
+            ctx.lineJoin = "round"
+            ctx.beginPath()
+            ctx.moveTo(2.0, 6.8)
+            ctx.lineTo(5.3, 10.2)
+            ctx.lineTo(11.2, 3.0)
+            ctx.stroke()
+          }
+        }
+      }
+    }
+    onPressed: function(buttonCode) {
+      if (buttonCode === Qt.RightButton) root.syncNow()
+      else root.toggle()
+    }
+  }
+
+  WidgetButton {
+    id: barCount
+    anchors.left: barBtn.right
+    anchors.top: parent.top
+    anchors.bottom: parent.bottom
+    bar: root.bar
+    visible: root.inboxTasks.length > 0
+    labelVisible: false
+    hasVisualContent: visible
+    fixedWidth: countMetrics.width + Style.space(6)
+    active: root.p1Count > 0
+    tooltipText: barBtn.tooltipText
+    Text {
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      text: String(root.p1Count > 0 ? root.p1Count : root.inboxTasks.length)
+      color: root.p1Count > 0 ? root.urgent : barCount.foreground
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.body
+      font.weight: Font.DemiBold
+    }
+    onPressed: function(buttonCode) {
+      if (buttonCode === Qt.RightButton) root.syncNow()
+      else root.toggle()
+    }
+  }
+
+  KeyboardPanel {
+    id: panel
+    anchorItem: barBtn
+    owner: root
+    bar: root.bar
+    open: root.opened
+    focusTarget: keyCatcher
+    contentWidth: panel.fittedContentWidth(Style.space(450))
+    contentHeight: panel.fittedContentHeight(
+      headerCol.implicitHeight + Math.min(Style.space(520), Math.max(Style.space(170), listCol.implicitHeight + Style.space(16))) + Style.space(28),
+      panel.screenH > 0 ? panel.screenH * 0.85 : Style.space(680)
+    )
+
+    PanelKeyCatcher {
+      id: keyCatcher
+      anchors.fill: parent
+      onCloseRequested: {
+        if (root.editingTask) root.closeEditor()
+        else if (root.quickAddOpen) root.closeQuickAdd()
+        else root.close()
+      }
+      onTabRequested: function(direction) { root.switchPanel(direction) }
+      onTextKey: function(t) {
+        if (quickTitle.activeFocus || editTitleField.activeFocus || editDescField.activeFocus) return
+        if (t === "r" || t === "R") root.syncNow()
+        else if (t === "u" || t === "U") {
+          if (root.lastJustCompleted) root.undoCompleteTask(root.lastJustCompleted)
+          else if (root.completedTasks.length > 0) root.undoCompleteTask(root.completedTasks[0])
+        } else if (t === "n" || t === "N" || t === "+") {
+          root.openQuickAdd()
+        }
+      }
+
+      Column {
+        id: headerCol
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        spacing: Style.space(8)
+
+        PanelHero {
+          width: parent.width
+          title: "Zadania"
+          meta: (root.loading ? "Synchronizacja…" : (root.p1Count + " pilnych · " + root.filteredTasks.length + " widocznych" + (root.updatedAt ? " · " + root.updatedAt : "")))
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+          trailingControl: Component {
+            Row {
+              spacing: Style.space(6)
+              PanelActionButton {
+                iconText: "+"
+                foreground: root.quickAddOpen ? root.urgent : root.foreground
+                fontFamily: root.fontFamily
+                tooltipText: "Dodaj zadanie (N)"
+                onClicked: {
+                  if (root.quickAddOpen) root.closeQuickAdd()
+                  else root.openQuickAdd()
+                }
+              }
+              PanelActionButton {
+                iconText: "↻"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                tooltipText: "Odśwież z Radicale (R)"
+                onClicked: root.syncNow()
+              }
+            }
+          }
+        }
+
+        // Instant Undo banner right after checking off a task
+        Rectangle {
+          visible: root.lastJustCompleted !== null && root.scopeFilter !== "done"
+          width: parent.width
+          height: Style.space(28)
+          radius: Style.space(6)
+          color: root.withAlpha(root.foreground, 0.12)
+          border.width: 1
+          border.color: root.borderCol
+
+          RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Style.space(8)
+            anchors.rightMargin: Style.space(6)
+            spacing: Style.space(6)
+
+            Text {
+              Layout.fillWidth: true
+              text: "✓ " + (root.lastJustCompleted ? root.lastJustCompleted.summary : "")
+              textFormat: Text.PlainText
+              elide: Text.ElideRight
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+
+            Rectangle {
+              width: undoTxt.implicitWidth + Style.space(12)
+              height: Style.space(20)
+              radius: Style.space(4)
+              color: root.withAlpha(root.urgent, 0.22)
+              border.width: 1
+              border.color: root.urgent
+              Text {
+                id: undoTxt
+                anchors.centerIn: parent
+                text: "Cofnij"
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption - 1
+                font.weight: Font.DemiBold
+              }
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: if (root.lastJustCompleted) root.undoCompleteTask(root.lastJustCompleted)
+              }
+            }
+          }
+        }
+
+        // =================== QUICK ADD BOX (NLP + Highlight + Date Picker) ===================
+        Rectangle {
+          visible: root.quickAddOpen
+          width: parent.width
+          implicitHeight: quickAddInner.implicitHeight + Style.space(14)
+          radius: Style.space(8)
+          color: root.subtleBg
+          border.width: 1
+          border.color: root.borderCol
+
+          Column {
+            id: quickAddInner
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: Style.space(7)
+            spacing: Style.space(6)
+
+            NlpTitleField {
+              id: quickTitle
+              width: parent.width
+              nlpTokens: root.quickNlp.tokens
+              foreground: root.foreground
+              urgent: root.urgent
+              borderCol: root.borderCol
+              fontFamily: root.fontFamily
+              placeholderText: "np. Wysłać wniosek dziś p1 #erasmus  (Enter = dodaj)"
+              onTextEdited: if (text.trim().length === 0) root.quickIgnoreNlpDate = false
+              Keys.onReturnPressed: root.submitQuickAdd()
+              Keys.onEscapePressed: root.closeQuickAdd()
+            }
+
+            // Live NLP parsed chips preview
+            Flow {
+              visible: root.quickNlp.tokens.length > 0
+              width: parent.width
+              spacing: Style.space(4)
+
+              Rectangle {
+                visible: root.quickNlp.dueDate !== ""
+                width: qnDueTxt.implicitWidth + Style.space(12)
+                height: Style.space(19)
+                radius: Style.space(4)
+                color: root.withAlpha(root.urgent, 0.20)
+                border.width: 1
+                border.color: root.withAlpha(root.urgent, 0.65)
+                Text {
+                  id: qnDueTxt
+                  anchors.centerIn: parent
+                  text: "📅 " + root.quickNlp.dueHuman + " (" + root.quickNlp.dueDate + ") ×"
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption - 2
+                }
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.quickIgnoreNlpDate = true
+                }
+              }
+
+              Rectangle {
+                visible: root.quickNlp.priority !== ""
+                width: qnPriTxt.implicitWidth + Style.space(10)
+                height: Style.space(19)
+                radius: Style.space(4)
+                color: root.withAlpha(root.priorityColor(root.quickNlp.priority), 0.22)
+                border.width: 1
+                border.color: root.priorityColor(root.quickNlp.priority)
+                Text {
+                  id: qnPriTxt
+                  anchors.centerIn: parent
+                  text: "⚑ " + root.quickNlp.priority.toUpperCase()
+                  color: root.priorityColor(root.quickNlp.priority)
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption - 2
+                  font.weight: Font.DemiBold
+                }
+              }
+
+              Repeater {
+                model: root.quickNlp.labels
+                Rectangle {
+                  required property string modelData
+                  width: qnLblTxt.implicitWidth + Style.space(10)
+                  height: Style.space(19)
+                  radius: Style.space(4)
+                  color: root.withAlpha(Qt.color("#a78bfa"), 0.22)
+                  border.width: 1
+                  border.color: Qt.color("#a78bfa")
+                  Text {
+                    id: qnLblTxt
+                    anchors.centerIn: parent
+                    text: "#" + modelData
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption - 2
+                  }
+                }
+              }
+            }
+
+            // Priority + Date Picker toggle + Submit
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(5)
+
+              Row {
+                spacing: Style.space(4)
+                Repeater {
+                  model: ["p1", "p2", "p3", "p4"]
+                  Rectangle {
+                    required property string modelData
+                    readonly property bool active: root.effectiveNewPri === modelData
+                    width: pLbl.implicitWidth + Style.space(10)
+                    height: Style.space(22)
+                    radius: Style.space(5)
+                    color: active ? root.withAlpha(root.priorityColor(modelData), 0.25) : "transparent"
+                    border.width: 1
+                    border.color: active ? root.priorityColor(modelData) : root.borderCol
+                    Text {
+                      id: pLbl
+                      anchors.centerIn: parent
+                      text: modelData.toUpperCase()
+                      color: active ? root.priorityColor(modelData) : root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption - 1
+                      font.weight: Font.DemiBold
+                    }
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.newPriority = modelData
+                    }
+                  }
+                }
+              }
+
+              // Date Picker button
+              Rectangle {
+                width: qDateBtnTxt.implicitWidth + Style.space(12)
+                height: Style.space(22)
+                radius: Style.space(5)
+                color: (root.quickDatePickerOpen || root.effectiveNewDue !== "")
+                  ? root.withAlpha(root.urgent, 0.20)
+                  : "transparent"
+                border.width: 1
+                border.color: (root.quickDatePickerOpen || root.effectiveNewDue !== "")
+                  ? root.urgent
+                  : root.borderCol
+                Text {
+                  id: qDateBtnTxt
+                  anchors.centerIn: parent
+                  text: root.effectiveNewDue !== ""
+                    ? ("📅 " + Nlp.humanDateLabel(root.effectiveNewDue, root.todayStr))
+                    : "📅 Termin"
+                  color: root.effectiveNewDue !== "" ? root.foreground : root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption - 1
+                  font.weight: root.effectiveNewDue !== "" ? Font.DemiBold : Font.Normal
+                }
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    root.quickDatePickerOpen = !root.quickDatePickerOpen
+                    if (root.quickDatePickerOpen) quickDatePicker.syncViewToSelected()
+                  }
+                }
+              }
+
+              Item { Layout.fillWidth: true }
+
+              Rectangle {
+                width: addBtnTxt.implicitWidth + Style.space(16)
+                height: Style.space(22)
+                radius: Style.space(5)
+                color: root.withAlpha(root.foreground, 0.18)
+                Text {
+                  id: addBtnTxt
+                  anchors.centerIn: parent
+                  text: "Dodaj"
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.weight: Font.DemiBold
+                }
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.submitQuickAdd()
+                }
+              }
+            }
+
+            // Interactive Calendar Date Picker for Quick Add
+            DatePickerCard {
+              id: quickDatePicker
+              visible: root.quickDatePickerOpen
+              width: parent.width
+              selectedDate: root.effectiveNewDue
+              todayStr: root.todayStr
+              foreground: root.foreground
+              urgent: root.urgent
+              dim: root.dim
+              borderCol: root.borderCol
+              fontFamily: root.fontFamily
+              onDatePicked: function(isoDate) {
+                root.newDueDate = isoDate
+                if (isoDate === "") root.quickIgnoreNlpDate = true
+                root.quickDatePickerOpen = false
+              }
+            }
+
+            // Multi-select labels for Quick Add
+            Flow {
+              width: parent.width
+              spacing: Style.space(4)
+              Repeater {
+                model: root.knownLabels
+                Rectangle {
+                  required property string modelData
+                  readonly property bool active: root.newLabels.indexOf(modelData) !== -1 || root.quickNlp.labels.indexOf(modelData) !== -1
+                  width: nlTxt.implicitWidth + Style.space(10)
+                  height: Style.space(20)
+                  radius: Style.space(4)
+                  color: active ? root.withAlpha(root.foreground, 0.22) : "transparent"
+                  border.width: 1
+                  border.color: active ? root.foreground : root.borderCol
+                  Text {
+                    id: nlTxt
+                    anchors.centerIn: parent
+                    text: "#" + modelData
+                    color: active ? root.foreground : root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption - 1
+                  }
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.newLabels = root.toggleInArray(root.newLabels, modelData)
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // =================== RIGHT-CLICK (PPM) EDIT TASK PANEL ===================
+        Rectangle {
+          visible: root.editingTask !== null
+          width: parent.width
+          implicitHeight: editInner.implicitHeight + Style.space(14)
+          radius: Style.space(8)
+          color: root.withAlpha(root.foreground, 0.11)
+          border.width: 1.5
+          border.color: root.urgent
+
+          Column {
+            id: editInner
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: Style.space(8)
+            spacing: Style.space(6)
+
+            RowLayout {
+              width: parent.width
+              Text {
+                Layout.fillWidth: true
+                text: "✎ Edycja zadania"
+                color: root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.weight: Font.Bold
+              }
+              Text {
+                text: "Enter = zapisz · Esc = anuluj"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption - 2
+              }
+            }
+
+            NlpTitleField {
+              id: editTitleField
+              width: parent.width
+              nlpTokens: root.editNlp.tokens
+              foreground: root.foreground
+              urgent: root.urgent
+              borderCol: root.borderCol
+              fontFamily: root.fontFamily
+              placeholderText: "Tytuł zadania (możesz dopisać np. jutro, p1, #tag)"
+              Keys.onReturnPressed: root.saveEdit()
+              Keys.onEscapePressed: root.closeEditor()
+            }
+
+            // Live NLP preview while editing
+            Flow {
+              visible: root.editNlp.tokens.length > 0
+              width: parent.width
+              spacing: Style.space(4)
+
+              Rectangle {
+                visible: root.editNlp.dueDate !== ""
+                width: enDueTxt.implicitWidth + Style.space(12)
+                height: Style.space(19)
+                radius: Style.space(4)
+                color: root.withAlpha(root.urgent, 0.20)
+                border.width: 1
+                border.color: root.withAlpha(root.urgent, 0.65)
+                Text {
+                  id: enDueTxt
+                  anchors.centerIn: parent
+                  text: "📅 " + root.editNlp.dueHuman + " (" + root.editNlp.dueDate + ") ×"
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption - 2
+                }
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.editIgnoreNlpDate = true
+                }
+              }
+
+              Rectangle {
+                visible: root.editNlp.priority !== ""
+                width: enPriTxt.implicitWidth + Style.space(10)
+                height: Style.space(19)
+                radius: Style.space(4)
+                color: root.withAlpha(root.priorityColor(root.editNlp.priority), 0.22)
+                border.width: 1
+                border.color: root.priorityColor(root.editNlp.priority)
+                Text {
+                  id: enPriTxt
+                  anchors.centerIn: parent
+                  text: "⚑ " + root.editNlp.priority.toUpperCase()
+                  color: root.priorityColor(root.editNlp.priority)
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption - 2
+                  font.weight: Font.DemiBold
+                }
+              }
+
+              Repeater {
+                model: root.editNlp.labels
+                Rectangle {
+                  required property string modelData
+                  width: enLblTxt.implicitWidth + Style.space(10)
+                  height: Style.space(19)
+                  radius: Style.space(4)
+                  color: root.withAlpha(Qt.color("#a78bfa"), 0.22)
+                  border.width: 1
+                  border.color: Qt.color("#a78bfa")
+                  Text {
+                    id: enLblTxt
+                    anchors.centerIn: parent
+                    text: "#" + modelData
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption - 2
+                  }
+                }
+              }
+            }
+
+            // Description TextArea
+            Rectangle {
+              width: parent.width
+              height: Math.min(Style.space(84), Math.max(Style.space(44), editDescField.contentHeight + Style.space(12)))
+              radius: Style.space(5)
+              color: root.withAlpha(root.foreground, 0.06)
+              border.width: 1
+              border.color: editDescField.activeFocus ? root.urgent : root.borderCol
+              clip: true
+
+              Flickable {
+                anchors.fill: parent
+                contentWidth: width
+                contentHeight: editDescField.contentHeight + Style.space(10)
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+
+                TextArea {
+                  id: editDescField
+                  width: parent.width
+                  placeholderText: "Opis / notatki… (Ctrl+Enter = zapisz)"
+                  placeholderTextColor: root.dim
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: TextArea.Wrap
+                  selectByMouse: true
+                  background: null
+                  padding: Style.space(6)
+                  Keys.onEscapePressed: root.closeEditor()
+                  Keys.onReturnPressed: function(ev) {
+                    if (ev.modifiers & Qt.ControlModifier) {
+                      ev.accepted = true
+                      root.saveEdit()
+                    } else {
+                      ev.accepted = false
+                    }
+                  }
+                }
+              }
+            }
+
+            // Priority + Date Picker toggle
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(5)
+
+              Row {
+                spacing: Style.space(4)
+                Repeater {
+                  model: ["p1", "p2", "p3", "p4"]
+                  Rectangle {
+                    required property string modelData
+                    readonly property bool active: root.effectiveEditPri === modelData
+                    width: epLbl.implicitWidth + Style.space(10)
+                    height: Style.space(22)
+                    radius: Style.space(5)
+                    color: active ? root.withAlpha(root.priorityColor(modelData), 0.26) : "transparent"
+                    border.width: 1
+                    border.color: active ? root.priorityColor(modelData) : root.borderCol
+                    Text {
+                      id: epLbl
+                      anchors.centerIn: parent
+                      text: modelData.toUpperCase()
+                      color: active ? root.priorityColor(modelData) : root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption - 1
+                      font.weight: Font.DemiBold
+                    }
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.editPriority = modelData
+                    }
+                  }
+                }
+              }
+
+              Rectangle {
+                width: eDateBtnTxt.implicitWidth + Style.space(12)
+                height: Style.space(22)
+                radius: Style.space(5)
+                color: (root.editDatePickerOpen || root.effectiveEditDue !== "")
+                  ? root.withAlpha(root.urgent, 0.20)
+                  : "transparent"
+                border.width: 1
+                border.color: (root.editDatePickerOpen || root.effectiveEditDue !== "")
+                  ? root.urgent
+                  : root.borderCol
+                Text {
+                  id: eDateBtnTxt
+                  anchors.centerIn: parent
+                  text: root.effectiveEditDue !== ""
+                    ? ("📅 " + Nlp.humanDateLabel(root.effectiveEditDue, root.todayStr))
+                    : "📅 Brak terminu"
+                  color: root.effectiveEditDue !== "" ? root.foreground : root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption - 1
+                  font.weight: root.effectiveEditDue !== "" ? Font.DemiBold : Font.Normal
+                }
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    root.editDatePickerOpen = !root.editDatePickerOpen
+                    if (root.editDatePickerOpen) editDatePicker.syncViewToSelected()
+                  }
+                }
+              }
+
+              Item { Layout.fillWidth: true }
+            }
+
+            // Interactive Calendar Date Picker for Edit
+            DatePickerCard {
+              id: editDatePicker
+              visible: root.editDatePickerOpen
+              width: parent.width
+              selectedDate: root.effectiveEditDue
+              todayStr: root.todayStr
+              foreground: root.foreground
+              urgent: root.urgent
+              dim: root.dim
+              borderCol: root.borderCol
+              fontFamily: root.fontFamily
+              onDatePicked: function(isoDate) {
+                root.editDueDate = isoDate
+                if (isoDate === "") root.editIgnoreNlpDate = true
+                root.editDatePickerOpen = false
+              }
+            }
+
+            // Multi-select labels for Edit
+            Flow {
+              width: parent.width
+              spacing: Style.space(4)
+              Repeater {
+                model: root.editorLabelChoices
+                Rectangle {
+                  required property string modelData
+                  readonly property bool active: root.editLabels.indexOf(modelData) !== -1 || root.editNlp.labels.indexOf(modelData) !== -1
+                  width: elTxt.implicitWidth + Style.space(10)
+                  height: Style.space(20)
+                  radius: Style.space(4)
+                  color: active ? root.withAlpha(root.foreground, 0.22) : "transparent"
+                  border.width: 1
+                  border.color: active ? root.foreground : root.borderCol
+                  Text {
+                    id: elTxt
+                    anchors.centerIn: parent
+                    text: "#" + modelData
+                    color: active ? root.foreground : root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption - 1
+                  }
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.editLabels = root.toggleInArray(root.editLabels, modelData)
+                  }
+                }
+              }
+            }
+
+            // Action buttons (Save / Cancel / Complete)
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Rectangle {
+                width: eDoneTxt.implicitWidth + Style.space(12)
+                height: Style.space(23)
+                radius: Style.space(5)
+                color: "transparent"
+                border.width: 1
+                border.color: root.borderCol
+                Text {
+                  id: eDoneTxt
+                  anchors.centerIn: parent
+                  text: "✓ Ukończ"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption - 1
+                }
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: if (root.editingTask) root.completeTask(root.editingTask)
+                }
+              }
+
+              Item { Layout.fillWidth: true }
+
+              Rectangle {
+                width: eCancelTxt.implicitWidth + Style.space(14)
+                height: Style.space(23)
+                radius: Style.space(5)
+                color: "transparent"
+                border.width: 1
+                border.color: root.borderCol
+                Text {
+                  id: eCancelTxt
+                  anchors.centerIn: parent
+                  text: "Anuluj"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                }
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.closeEditor()
+                }
+              }
+
+              Rectangle {
+                width: eSaveTxt.implicitWidth + Style.space(16)
+                height: Style.space(23)
+                radius: Style.space(5)
+                color: root.withAlpha(root.urgent, 0.28)
+                border.width: 1
+                border.color: root.urgent
+                Text {
+                  id: eSaveTxt
+                  anchors.centerIn: parent
+                  text: "Zapisz"
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.weight: Font.DemiBold
+                }
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.saveEdit()
+                }
+              }
+            }
+          }
+        }
+
+        // Scope filter pills
+        Flow {
+          width: parent.width
+          spacing: Style.space(5)
+          Repeater {
+            model: [
+              { id: "inbox", label: "Inbox" },
+              { id: "due", label: "Z datą" },
+              { id: "nodate", label: "Bez daty" },
+              { id: "opportunities", label: "Opportunities" }
+            ]
+            Rectangle {
+              required property var modelData
+              width: scTxt.implicitWidth + Style.space(14)
+              height: Style.space(24)
+              radius: Style.space(6)
+              color: root.scopeFilter === modelData.id ? root.withAlpha(root.foreground, 0.20) : root.subtleBg
+              border.width: 1
+              border.color: root.scopeFilter === modelData.id ? root.foreground : "transparent"
+              Text {
+                id: scTxt
+                anchors.centerIn: parent
+                text: modelData.label
+                color: root.scopeFilter === modelData.id ? root.foreground : root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.weight: root.scopeFilter === modelData.id ? Font.DemiBold : Font.Normal
+              }
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                  root.scopeFilter = modelData.id
+                  root.selectedLabels = []
+                }
+              }
+            }
+          }
+
+          Rectangle {
+            visible: root.scopeFilter !== "opportunities" && root.scopeFilter !== "done"
+            width: sdTxt.implicitWidth + Style.space(12)
+            height: Style.space(24)
+            radius: Style.space(6)
+            color: root.showSomeday ? root.withAlpha(root.foreground, 0.20) : "transparent"
+            border.width: 1
+            border.color: root.showSomeday ? root.foreground : root.borderCol
+            Text {
+              id: sdTxt
+              anchors.centerIn: parent
+              text: "+someday"
+              color: root.showSomeday ? root.foreground : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.showSomeday = !root.showSomeday
+            }
+          }
+
+          Rectangle {
+            width: dnTxt.implicitWidth + Style.space(12)
+            height: Style.space(24)
+            radius: Style.space(6)
+            color: root.scopeFilter === "done" ? root.withAlpha(root.foreground, 0.20) : "transparent"
+            border.width: 1
+            border.color: root.scopeFilter === "done" ? root.foreground : root.borderCol
+            Text {
+              id: dnTxt
+              anchors.centerIn: parent
+              text: "Cofnij (" + root.completedTasks.length + ")"
+              color: root.scopeFilter === "done" ? root.foreground : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              font.weight: root.scopeFilter === "done" ? Font.DemiBold : Font.Normal
+            }
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.scopeFilter = (root.scopeFilter === "done" ? "inbox" : "done")
+            }
+          }
+        }
+
+        // Multi-label filter pills (Click = single, Ctrl+Click = combine multiple!)
+        Flow {
+          visible: root.availableLabels.length > 0 && root.scopeFilter !== "done"
+          width: parent.width
+          spacing: Style.space(4)
+
+          Repeater {
+            model: root.availableLabels
+            Rectangle {
+              required property string modelData
+              readonly property bool selected: root.selectedLabels.indexOf(modelData) !== -1
+              width: lfTxt.implicitWidth + Style.space(10)
+              height: Style.space(21)
+              radius: Style.space(5)
+              color: selected ? root.withAlpha(root.urgent, 0.24) : root.subtleBg
+              border.width: 1
+              border.color: selected ? root.urgent : "transparent"
+              Text {
+                id: lfTxt
+                anchors.centerIn: parent
+                text: "#" + modelData
+                color: selected ? root.foreground : root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption - 1
+                font.weight: selected ? Font.DemiBold : Font.Normal
+              }
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: function(mouse) {
+                  var isMulti = (mouse.modifiers & Qt.ControlModifier) || (mouse.modifiers & Qt.ShiftModifier)
+                  root.clickFilterLabel(modelData, isMulti)
+                }
+              }
+            }
+          }
+
+          // Mode toggle (LUB / I) + clear when multiple labels are active
+          Rectangle {
+            visible: root.selectedLabels.length > 1
+            width: modeTxt.implicitWidth + Style.space(10)
+            height: Style.space(21)
+            radius: Style.space(5)
+            color: root.withAlpha(root.foreground, 0.16)
+            border.width: 1
+            border.color: root.borderCol
+            Text {
+              id: modeTxt
+              anchors.centerIn: parent
+              text: root.labelMatchMode === "or" ? "LUB" : "I"
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption - 2
+              font.weight: Font.Bold
+            }
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.labelMatchMode = (root.labelMatchMode === "or" ? "and" : "or")
+            }
+          }
+
+          Rectangle {
+            visible: root.selectedLabels.length > 0
+            width: clrTxt.implicitWidth + Style.space(10)
+            height: Style.space(21)
+            radius: Style.space(5)
+            color: "transparent"
+            border.width: 1
+            border.color: root.borderCol
+            Text {
+              id: clrTxt
+              anchors.centerIn: parent
+              text: "×"
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption - 1
+              font.weight: Font.Bold
+            }
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.selectedLabels = []
+            }
+          }
+        }
+
+        Text {
+          visible: root.errorText !== ""
+          width: parent.width
+          text: "Błąd: " + root.errorText
+          color: root.urgent
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.Wrap
+        }
+      }
+
+      // Main scrollable area
+      Flickable {
+        id: listView
+        anchors.top: headerCol.bottom
+        anchors.topMargin: Style.space(10)
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        clip: true
+        contentWidth: width
+        contentHeight: listCol.implicitHeight + Style.space(8)
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+        Column {
+          id: listCol
+          width: listView.width
+          spacing: Style.space(10)
+
+          // Completed / Undo list synced from Radicale
+          Column {
+            visible: root.scopeFilter === "done"
+            width: parent.width
+            spacing: Style.space(5)
+
+            Text {
+              visible: root.completedTasks.length === 0
+              width: parent.width
+              text: "Brak ukończonych zadań do przywrócenia."
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              horizontalAlignment: Text.AlignHCenter
+              topPadding: Style.space(16)
+            }
+
+            Repeater {
+              model: root.completedTasks
+              Rectangle {
+                required property var modelData
+                width: listCol.width
+                implicitHeight: doneRow.implicitHeight + Style.space(10)
+                radius: Style.space(6)
+                color: root.subtleBg
+
+                RowLayout {
+                  id: doneRow
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.top: parent.top
+                  anchors.margins: Style.space(6)
+                  spacing: Style.space(8)
+
+                  Text {
+                    Layout.fillWidth: true
+                    text: modelData.summary
+                    textFormat: Text.PlainText
+                    font.strikeout: true
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.body
+                    wrapMode: Text.Wrap
+                  }
+
+                  Rectangle {
+                    width: rTxt.implicitWidth + Style.space(12)
+                    height: Style.space(22)
+                    radius: Style.space(5)
+                    color: root.withAlpha(root.foreground, 0.16)
+                    Text {
+                      id: rTxt
+                      anchors.centerIn: parent
+                      text: "Przywróć"
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      font.weight: Font.DemiBold
+                    }
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.undoCompleteTask(modelData)
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          Text {
+            visible: root.scopeFilter !== "done" && root.priorityGroups.length === 0 && !root.loading
+            width: parent.width
+            text: "Brak zadań w tym filtrze."
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.body
+            horizontalAlignment: Text.AlignHCenter
+            topPadding: Style.space(20)
+          }
+
+          // Priority-grouped tasks (P1 -> P2 -> P3 -> P4) with indented subtasks
+          Repeater {
+            model: root.scopeFilter === "done" ? [] : root.priorityGroups
+            Column {
+              id: grpCol
+              required property var modelData
+              width: listCol.width
+              spacing: Style.space(4)
+
+              // Group header (clickable collapse/expand)
+              Rectangle {
+                width: parent.width
+                height: Style.space(24)
+                radius: Style.space(5)
+                color: root.withAlpha(root.priorityColor(grpCol.modelData.key), 0.14)
+
+                RowLayout {
+                  anchors.fill: parent
+                  anchors.leftMargin: Style.space(8)
+                  anchors.rightMargin: Style.space(8)
+
+                  Text {
+                    text: (root.isCollapsed(grpCol.modelData.key) ? "▸ " : "▾ ") + grpCol.modelData.title
+                    color: root.priorityColor(grpCol.modelData.key)
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    font.weight: Font.Bold
+                    Layout.fillWidth: true
+                  }
+
+                  Text {
+                    text: String(grpCol.modelData.items.length)
+                    color: root.priorityColor(grpCol.modelData.key)
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    font.weight: Font.DemiBold
+                  }
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.toggleGroup(grpCol.modelData.key)
+                }
+              }
+
+              // Tasks in this priority group
+              Repeater {
+                model: root.isCollapsed(grpCol.modelData.key) ? [] : grpCol.modelData.items
+                Item {
+                  id: taskWrap
+                  required property var modelData
+                  readonly property bool isSub: modelData.isSubtask === true
+                  readonly property bool isBeingEdited: root.editingTask !== null && root.editingTask.uid === modelData.uid
+                  readonly property int indentPx: isSub ? Style.space(16) : 0
+                  width: grpCol.width
+                  implicitHeight: taskCard.implicitHeight
+
+                  // Subtle left vertical guide bar for indented subtasks
+                  Rectangle {
+                    visible: taskWrap.isSub
+                    x: Style.space(6)
+                    y: Style.space(2)
+                    width: 2
+                    height: Math.max(0, taskCard.implicitHeight - Style.space(4))
+                    radius: 1
+                    color: root.withAlpha(root.priorityColor(taskWrap.modelData.priority), 0.38)
+                  }
+
+                  Rectangle {
+                    id: taskCard
+                    property bool expanded: root.expandedUid === taskWrap.modelData.uid
+                    x: taskWrap.indentPx
+                    width: taskWrap.width - taskWrap.indentPx
+                    implicitHeight: rowCol.implicitHeight + Style.space(10)
+                    radius: Style.space(6)
+                    color: taskWrap.isBeingEdited
+                      ? root.withAlpha(root.urgent, 0.14)
+                      : (cardHover.containsMouse ? root.hoverBg : (taskWrap.isSub ? root.withAlpha(root.foreground, 0.05) : root.subtleBg))
+                    border.width: taskWrap.isBeingEdited ? 1 : 0
+                    border.color: root.urgent
+
+                    MouseArea {
+                      id: cardHover
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      acceptedButtons: Qt.LeftButton | Qt.RightButton
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: function(mouse) {
+                        if (mouse.button === Qt.RightButton) {
+                          root.openEditor(taskWrap.modelData)
+                        } else {
+                          root.expandedUid = (taskCard.expanded ? "" : taskWrap.modelData.uid)
+                        }
+                      }
+                    }
+
+                    Column {
+                      id: rowCol
+                      anchors.left: parent.left
+                      anchors.right: parent.right
+                      anchors.top: parent.top
+                      anchors.margins: Style.space(6)
+                      spacing: Style.space(4)
+
+                      RowLayout {
+                        width: parent.width
+                        spacing: Style.space(8)
+
+                        // Clickable checkbox
+                        Rectangle {
+                          Layout.alignment: Qt.AlignTop
+                          Layout.topMargin: Style.space(2)
+                          width: taskWrap.isSub ? Style.space(14) : Style.space(16)
+                          height: taskWrap.isSub ? Style.space(14) : Style.space(16)
+                          radius: Style.space(4)
+                          color: cbArea.containsMouse ? root.withAlpha(root.priorityColor(taskWrap.modelData.priority), 0.30) : "transparent"
+                          border.width: 1.5
+                          border.color: root.priorityColor(taskWrap.modelData.priority)
+
+                          Text {
+                            anchors.centerIn: parent
+                            visible: cbArea.containsMouse
+                            text: "✓"
+                            color: root.priorityColor(taskWrap.modelData.priority)
+                            font.pixelSize: Style.font.caption - 1
+                            font.weight: Font.Bold
+                          }
+
+                          MouseArea {
+                            id: cbArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.completeTask(taskWrap.modelData)
+                          }
+                        }
+
+                        Column {
+                          Layout.fillWidth: true
+                          spacing: Style.space(2)
+
+                          Text {
+                            visible: taskWrap.modelData.showParentHint === true
+                            width: parent.width
+                            text: "↳ " + (taskWrap.modelData.parentSummary || "")
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: root.dim
+                            font.family: root.fontFamily
+                            font.pixelSize: Style.font.caption - 1
+                          }
+
+                          Text {
+                            width: parent.width
+                            text: taskWrap.modelData.summary
+                            textFormat: Text.PlainText
+                            color: root.foreground
+                            font.family: root.fontFamily
+                            font.pixelSize: taskWrap.isSub ? Style.font.body - 1 : Style.font.body
+                            wrapMode: Text.Wrap
+                          }
+
+                          Flow {
+                            width: parent.width
+                            spacing: Style.space(5)
+                            visible: !!taskWrap.modelData.dueDate || taskWrap.modelData.labels.length > 0
+
+                            Text {
+                              visible: !!taskWrap.modelData.dueDate
+                              text: (taskWrap.modelData.overdue ? "! " : "") + Nlp.humanDateLabel(taskWrap.modelData.dueDate || "", root.todayStr)
+                              color: (taskWrap.modelData.overdue || taskWrap.modelData.dueToday) ? root.urgent : root.dim
+                              font.family: root.fontFamily
+                              font.pixelSize: Style.font.caption - 1
+                              font.weight: (taskWrap.modelData.overdue || taskWrap.modelData.dueToday) ? Font.DemiBold : Font.Normal
+                            }
+
+                            Repeater {
+                              model: taskWrap.modelData.labels
+                              Text {
+                                required property string modelData
+                                text: "#" + modelData
+                                color: root.dim
+                                font.family: root.fontFamily
+                                font.pixelSize: Style.font.caption - 1
+                              }
+                            }
+                          }
+                        }
+                      }
+
+                      // Expanded details + quick priority switcher + Edit button
+                      Column {
+                        visible: taskCard.expanded
+                        width: parent.width
+                        leftPadding: Style.space(24)
+                        spacing: Style.space(5)
+
+                        Text {
+                          visible: (taskWrap.modelData.description || "").length > 0
+                          width: parent.width - Style.space(24)
+                          text: taskWrap.modelData.description || ""
+                          textFormat: Text.PlainText
+                          color: root.dim
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.caption
+                          wrapMode: Text.Wrap
+                        }
+
+                        RowLayout {
+                          width: parent.width - Style.space(24)
+                          spacing: Style.space(4)
+
+                          Text {
+                            text: "Priorytet:"
+                            color: root.dim
+                            font.family: root.fontFamily
+                            font.pixelSize: Style.font.caption - 1
+                          }
+                          Repeater {
+                            model: ["p1", "p2", "p3", "p4"]
+                            Rectangle {
+                              required property string modelData
+                              width: qpTxt.implicitWidth + Style.space(10)
+                              height: Style.space(19)
+                              radius: Style.space(4)
+                              color: taskWrap.modelData.priority === modelData ? root.withAlpha(root.priorityColor(modelData), 0.28) : "transparent"
+                              border.width: 1
+                              border.color: taskWrap.modelData.priority === modelData ? root.priorityColor(modelData) : root.borderCol
+                              Text {
+                                id: qpTxt
+                                anchors.centerIn: parent
+                                text: modelData.toUpperCase()
+                                color: root.priorityColor(modelData)
+                                font.family: root.fontFamily
+                                font.pixelSize: Style.font.caption - 1
+                                font.weight: Font.DemiBold
+                              }
+                              MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.setTaskPriority(taskWrap.modelData.collection, taskWrap.modelData.uid, modelData)
+                              }
+                            }
+                          }
+
+                          Item { Layout.fillWidth: true }
+
+                          Rectangle {
+                            width: edBtnTxt.implicitWidth + Style.space(10)
+                            height: Style.space(19)
+                            radius: Style.space(4)
+                            color: root.withAlpha(root.foreground, 0.14)
+                            Text {
+                              id: edBtnTxt
+                              anchors.centerIn: parent
+                              text: "✎ Edytuj"
+                              color: root.foreground
+                              font.family: root.fontFamily
+                              font.pixelSize: Style.font.caption - 1
+                            }
+                            MouseArea {
+                              anchors.fill: parent
+                              cursorShape: Qt.PointingHandCursor
+                              onClicked: root.openEditor(taskWrap.modelData)
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

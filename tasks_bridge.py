@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""tasks_bridge.py — self-contained stdlib-only CalDAV JSON bridge + local cache for olo.tasks."""
+from __future__ import annotations
+
+import base64
+import datetime
+import json
+import os
+import re
+import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+CACHE_DIR = Path.home() / ".cache" / "olo-tasks"
+CACHE_FILE = CACHE_DIR / "tasks.json"
+ENV_CANDIDATES = [
+    Path.home() / ".config" / "olo-tasks" / "config.env",
+    Path.home() / ".hermes" / ".env",
+]
+
+PRI_TO_ICAL = {"p1": 1, "p2": 5, "p3": 7, "p4": 0}
+ICAL_TO_PRI = {1: "p1", 2: "p1", 3: "p1", 4: "p2", 5: "p2", 6: "p3", 7: "p3", 8: "p3", 9: "p4", 0: "p4"}
+
+
+def load_env() -> dict[str, str]:
+    env = dict(os.environ)
+    for path in ENV_CANDIDATES:
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#") or "=" not in s:
+                continue
+            k, v = s.split("=", 1)
+            k = k.strip().removeprefix("export ").strip()
+            v = v.strip().strip('"').strip("'")
+            env.setdefault(k, v)
+    return env
+
+
+def get_config() -> tuple[str, str, str, list[str]]:
+    env = load_env()
+    url = env.get("CALDAV_URL", "").rstrip("/")
+    user = env.get("CALDAV_USER", "")
+    pwd = env.get("CALDAV_PASSWORD", "")
+    cols_raw = env.get("CALDAV_COLLECTIONS", "inbox,opportunities")
+    cols = [c.strip() for c in cols_raw.split(",") if c.strip()] or ["inbox"]
+    if not url or not user or not pwd:
+        raise RuntimeError(
+            "Brak konfiguracji CalDAV. Ustaw CALDAV_URL, CALDAV_USER i CALDAV_PASSWORD "
+            "w ~/.config/olo-tasks/config.env (lub ~/.hermes/.env)."
+        )
+    return url, user, pwd, cols
+
+
+def dav_request(
+    method: str,
+    url: str,
+    user: str,
+    pwd: str,
+    body: bytes | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, bytes]:
+    token = base64.b64encode(f"{user}:{pwd}".encode("utf-8")).decode("ascii")
+    hdrs = {"Authorization": f"Basic {token}"}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, data=body, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+def ical_escape(val: str) -> str:
+    return (
+        val.replace("\\", "\\\\")
+        .replace("\r\n", "\n")
+        .replace("\n", "\\n")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+    )
+
+
+def ical_unescape(val: str) -> str:
+    out: list[str] = []
+    i = 0
+    while i < len(val):
+        if val[i] == "\\" and i + 1 < len(val):
+            nxt = val[i + 1]
+            out.append("\n" if nxt in ("n", "N") else nxt)
+            i += 2
+        else:
+            out.append(val[i])
+            i += 1
+    return "".join(out)
+
+
+def unfold_ics(text: str) -> list[str]:
+    lines: list[str] = []
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if raw.startswith((" ", "\t")) and lines:
+            lines[-1] += raw[1:]
+        else:
+            lines.append(raw)
+    return lines
+
+
+def parse_vtodo(ics: str, href: str = "") -> dict | None:
+    in_vtodo = False
+    props: dict[str, list[tuple[str, str]]] = {}
+    for line in unfold_ics(ics):
+        if line == "BEGIN:VTODO":
+            in_vtodo = True
+            continue
+        if line == "END:VTODO":
+            break
+        if not in_vtodo or ":" not in line:
+            continue
+        left, val = line.split(":", 1)
+        parts = left.split(";", 1)
+        name = parts[0].upper()
+        params = parts[1] if len(parts) > 1 else ""
+        props.setdefault(name, []).append((params, val))
+
+    if not props:
+        return None
+
+    def first(name: str) -> str:
+        return props[name][0][1] if name in props and props[name] else ""
+
+    uid = first("UID")
+    summary = ical_unescape(first("SUMMARY"))
+    desc = ical_unescape(first("DESCRIPTION"))
+    status = first("STATUS") or "NEEDS-ACTION"
+    pri_raw = first("PRIORITY")
+    pri_int = int(pri_raw) if pri_raw.isdigit() else 0
+    priority = ICAL_TO_PRI.get(pri_int, "p4")
+
+    due_raw = first("DUE")
+    due_date = None
+    if due_raw:
+        m = re.match(r"^(\d{4})(\d{2})(\d{2})", due_raw)
+        if m:
+            due_date = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+
+    labels: list[str] = []
+    for _, cval in props.get("CATEGORIES", []):
+        for item in re.split(r"(?<!\\),", cval):
+            lbl = ical_unescape(item).strip()
+            if lbl and lbl not in labels:
+                labels.append(lbl)
+
+    parent_uid = None
+    for params, rval in props.get("RELATED-TO", []):
+        if not params or "PARENT" in params.upper():
+            parent_uid = rval.strip()
+            break
+
+    created = first("CREATED") or first("DTSTAMP")
+    completed_at = first("COMPLETED") or first("LAST-MODIFIED") or created
+    return {
+        "uid": uid,
+        "href": href,
+        "summary": summary,
+        "description": desc,
+        "status": status,
+        "checked": status.upper() == "COMPLETED",
+        "priority": priority,
+        "dueDate": due_date,
+        "labels": labels,
+        "parentId": parent_uid,
+        "created": created,
+        "completedAt": completed_at,
+    }
+
+
+def build_vtodo(task: dict) -> str:
+    now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    uid = task.get("uid") or str(uuid.uuid4())
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//Omarchy CalDAV Tasks//olo.tasks//EN",
+        "BEGIN:VTODO",
+        f"UID:{uid}",
+        f"DTSTAMP:{now_utc}",
+        f"CREATED:{task.get('created') or now_utc}",
+        f"LAST-MODIFIED:{now_utc}",
+        f"SUMMARY:{ical_escape(task['summary'])}",
+    ]
+    if task.get("description"):
+        lines.append(f"DESCRIPTION:{ical_escape(task['description'])}")
+    status = "COMPLETED" if task.get("checked") else (task.get("status") or "NEEDS-ACTION")
+    lines.append(f"STATUS:{status}")
+    if status == "COMPLETED":
+        lines.append(f"COMPLETED:{now_utc}")
+        lines.append("PERCENT-COMPLETE:100")
+    pri_int = PRI_TO_ICAL.get(task.get("priority", "p4"), 0)
+    if pri_int:
+        lines.append(f"PRIORITY:{pri_int}")
+    if task.get("dueDate"):
+        d = task["dueDate"].replace("-", "")[:8]
+        lines.append(f"DUE;VALUE=DATE:{d}")
+    if task.get("labels"):
+        cats = ",".join(ical_escape(x) for x in task["labels"] if x)
+        if cats:
+            lines.append(f"CATEGORIES:{cats}")
+    if task.get("parentId"):
+        lines.append(f"RELATED-TO;RELTYPE=PARENT:{task['parentId']}")
+    lines.extend(["END:VTODO", "END:VCALENDAR", ""])
+    return "\r\n".join(lines)
+
+
+def ensure_collection(base_url: str, user: str, pwd: str, col: str) -> None:
+    col_url = f"{base_url}/{urllib.parse.quote(col)}/"
+    status, _ = dav_request("PROPFIND", col_url, user, pwd, headers={"Depth": "0"})
+    if status in (200, 207):
+        return
+    body = f"""<?xml version="1.0" encoding="UTF-8"?>
+<mkcol xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <set>
+    <prop>
+      <resourcetype><collection/><C:calendar/></resourcetype>
+      <displayname>{col.capitalize()}</displayname>
+      <C:supported-calendar-component-set><C:comp name="VTODO"/></C:supported-calendar-component-set>
+    </prop>
+  </set>
+</mkcol>""".encode("utf-8")
+    st, resp = dav_request("MKCOL", col_url, user, pwd, body=body, headers={"Content-Type": "application/xml"})
+    if st not in (200, 201, 204):
+        raise RuntimeError(f"MKCOL {col_url} failed: HTTP {st} {resp[:200]!r}")
+
+
+def fetch_collection(base_url: str, user: str, pwd: str, col: str) -> list[dict]:
+    col_url = f"{base_url}/{urllib.parse.quote(col)}/"
+    report = b"""<?xml version="1.0" encoding="utf-8"?>
+<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <D:prop><D:getetag/><C:calendar-data/></D:prop>
+  <C:filter>
+    <C:comp-filter name="VCALENDAR"><C:comp-filter name="VTODO"/></C:comp-filter>
+  </C:filter>
+</C:calendar-query>"""
+    st, body = dav_request(
+        "REPORT",
+        col_url,
+        user,
+        pwd,
+        body=report,
+        headers={"Depth": "1", "Content-Type": "application/xml; charset=utf-8"},
+    )
+    if st == 404:
+        return []
+    if st not in (200, 207):
+        raise RuntimeError(f"REPORT {col_url} failed: HTTP {st} {body[:200]!r}")
+    root = ET.fromstring(body)
+    ns = {"d": "DAV:", "c": "urn:ietf:params:xml:ns:caldav"}
+    tasks: list[dict] = []
+    for resp in root.findall("d:response", ns):
+        href = resp.findtext("d:href", default="", namespaces=ns)
+        cal_data = resp.findtext(".//c:calendar-data", default="", namespaces=ns)
+        if cal_data:
+            t = parse_vtodo(cal_data, href=href)
+            if t:
+                t["collection"] = col
+                tasks.append(t)
+    return tasks
+
+
+def put_task(base_url: str, user: str, pwd: str, col: str, task: dict) -> str:
+    uid = task.get("uid") or str(uuid.uuid4())
+    task["uid"] = uid
+    ics = build_vtodo(task).encode("utf-8")
+    url = f"{base_url}/{urllib.parse.quote(col)}/{urllib.parse.quote(uid)}.ics"
+    st, resp = dav_request("PUT", url, user, pwd, body=ics, headers={"Content-Type": "text/calendar; charset=utf-8"})
+    if st not in (200, 201, 204):
+        raise RuntimeError(f"PUT {url} failed: HTTP {st} {resp[:200]!r}")
+    return uid
+
+
+def atomic_write(path: Path, data: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-tasks-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data)
+            f.flush()
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def fetch_all() -> dict:
+    base, user, pwd, cols = get_config()
+    today = datetime.date.today().isoformat()
+    raw_all: list[dict] = []
+    for col in cols:
+        for t in fetch_collection(base, user, pwd, col):
+            t["collection"] = col
+            raw_all.append(t)
+
+    summary_by_uid = {t["uid"]: t.get("summary", "") for t in raw_all}
+    out_tasks = []
+    out_completed = []
+    for t in raw_all:
+        due = t.get("dueDate")
+        pid = t.get("parentId")
+        row = {
+            "uid": t["uid"],
+            "collection": t["collection"],
+            "summary": t.get("summary", ""),
+            "description": t.get("description", ""),
+            "priority": t.get("priority", "p4"),
+            "dueDate": due,
+            "overdue": bool(due and due < today),
+            "dueToday": bool(due and due == today),
+            "labels": t.get("labels") or [],
+            "parentId": pid,
+            "parentSummary": summary_by_uid.get(pid, "") if pid else "",
+            "completedAt": t.get("completedAt", ""),
+        }
+        if t.get("checked"):
+            out_completed.append(row)
+        else:
+            out_tasks.append(row)
+
+    pri_rank = {"p1": 1, "p2": 2, "p3": 3, "p4": 4}
+    out_tasks.sort(key=lambda x: (
+        pri_rank.get(x["priority"], 4),
+        x["dueDate"] or "9999-99-99",
+        x["summary"].lower(),
+    ))
+    out_completed.sort(key=lambda x: x.get("completedAt") or "", reverse=True)
+    payload = {
+        "ok": True,
+        "today": today,
+        "updatedAt": datetime.datetime.now().strftime("%H:%M"),
+        "tasks": out_tasks,
+        "completed": out_completed[:25],
+    }
+    atomic_write(CACHE_FILE, json.dumps(payload, ensure_ascii=False))
+    return payload
+
+
+def main() -> int:
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "fetch"
+    try:
+        if cmd == "cached":
+            if CACHE_FILE.exists():
+                print(CACHE_FILE.read_text(encoding="utf-8"))
+                return 0
+            print(json.dumps(fetch_all(), ensure_ascii=False))
+            return 0
+
+        if cmd == "fetch":
+            print(json.dumps(fetch_all(), ensure_ascii=False))
+            return 0
+
+        if cmd == "complete":
+            col, uid = sys.argv[2], sys.argv[3]
+            base, user, pwd, _ = get_config()
+            match = next((t for t in fetch_collection(base, user, pwd, col) if t["uid"] == uid), None)
+            if match:
+                match["checked"] = True
+                match["status"] = "COMPLETED"
+                put_task(base, user, pwd, col, match)
+            print(json.dumps(fetch_all(), ensure_ascii=False))
+            return 0
+
+        if cmd == "uncomplete":
+            col, uid = sys.argv[2], sys.argv[3]
+            base, user, pwd, _ = get_config()
+            match = next((t for t in fetch_collection(base, user, pwd, col) if t["uid"] == uid), None)
+            if match:
+                match["checked"] = False
+                match["status"] = "NEEDS-ACTION"
+                put_task(base, user, pwd, col, match)
+            print(json.dumps(fetch_all(), ensure_ascii=False))
+            return 0
+
+        if cmd == "priority":
+            col, uid, pri = sys.argv[2], sys.argv[3], sys.argv[4]
+            base, user, pwd, _ = get_config()
+            match = next((t for t in fetch_collection(base, user, pwd, col) if t["uid"] == uid), None)
+            if match:
+                match["priority"] = pri
+                put_task(base, user, pwd, col, match)
+            print(json.dumps(fetch_all(), ensure_ascii=False))
+            return 0
+
+        if cmd == "add":
+            col = sys.argv[2]
+            summary = sys.argv[3].strip()
+            pri = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else "p4"
+            labels_raw = sys.argv[5] if len(sys.argv) > 5 else ""
+            due = sys.argv[6].strip() if len(sys.argv) > 6 and sys.argv[6].strip() else None
+            desc = sys.argv[7] if len(sys.argv) > 7 else ""
+            if summary:
+                base, user, pwd, _ = get_config()
+                ensure_collection(base, user, pwd, col)
+                put_task(base, user, pwd, col, {
+                    "summary": summary,
+                    "description": desc,
+                    "priority": pri,
+                    "labels": [x.strip() for x in labels_raw.split(",") if x.strip()],
+                    "dueDate": due,
+                    "checked": False,
+                })
+            print(json.dumps(fetch_all(), ensure_ascii=False))
+            return 0
+
+        if cmd == "edit":
+            col, uid, payload_raw = sys.argv[2], sys.argv[3], sys.argv[4]
+            patch = json.loads(payload_raw)
+            base, user, pwd, _ = get_config()
+            match = next((t for t in fetch_collection(base, user, pwd, col) if t["uid"] == uid), None)
+            if match:
+                if "summary" in patch and str(patch["summary"]).strip():
+                    match["summary"] = str(patch["summary"]).strip()
+                if "description" in patch:
+                    match["description"] = str(patch["description"] or "")
+                if "priority" in patch and patch["priority"] in ("p1", "p2", "p3", "p4"):
+                    match["priority"] = patch["priority"]
+                if "dueDate" in patch:
+                    d = str(patch["dueDate"] or "").strip()
+                    match["dueDate"] = d if d else None
+                if "labels" in patch and isinstance(patch["labels"], list):
+                    clean_labels: list[str] = []
+                    for x in patch["labels"]:
+                        s = str(x).strip()
+                        if s and s not in clean_labels:
+                            clean_labels.append(s)
+                    match["labels"] = clean_labels
+                put_task(base, user, pwd, col, match)
+            print(json.dumps(fetch_all(), ensure_ascii=False))
+            return 0
+
+        print(json.dumps({"ok": False, "error": f"unknown cmd {cmd}"}))
+        return 1
+    except Exception as e:
+        print(json.dumps({"ok": False, "error": str(e)}))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

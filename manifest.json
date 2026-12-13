@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "id": "olo.tasks",
+  "name": "Zadania (CalDAV)",
+  "version": "1.1.0",
+  "author": "olo",
+  "license": "MIT",
+  "description": "Priority-grouped CalDAV tasks (Radicale / Tasks.org) for the Omarchy bar with Polish/English NLP, inline highlights, calendar date picker, right-click editing, and Ctrl+Click multi-label filtering",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Zadania",
+    "description": "CalDAV tasks grouped by priority (P1-P4) with quick add, NLP highlight, calendar date picker, right-click edit, and multi-label filters",
+    "category": "Productivity",
+    "aliases": [
+      "tasks",
+      "todo",
+      "caldav",
+      "radicale"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "refreshSeconds": 120
+    },
+    "schema": [
+      {
+        "key": "refreshSeconds",
+        "type": "integer",
+        "label": "Auto-refresh interval (seconds)",
+        "min": 30,
+        "max": 1800,
+        "step": 30,
+        "defaultValue": 120
+      }
+    ]
+  }
+}
