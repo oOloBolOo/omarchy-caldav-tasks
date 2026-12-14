@@ -708,7 +708,7 @@ Panel {
     worker.running = true
   }
 
-  implicitWidth: barBtn.implicitWidth + (barCount.visible ? barCount.implicitWidth : 0)
+  implicitWidth: barBtn.implicitWidth
   implicitHeight: barBtn.implicitHeight
 
   Component.onCompleted: {
@@ -804,13 +804,18 @@ Panel {
     onTriggered: root.syncNow()
   }
 
-  BarIconButton {
+  // Ultra-compact single-button indicator: crisp check tick hugging the count
+  // with only a hairline gap, so the whole mark reads as one tight pill.
+  WidgetButton {
     id: barBtn
     anchors.left: parent.left
     anchors.top: parent.top
     anchors.bottom: parent.bottom
     width: implicitWidth
     bar: root.bar
+    labelVisible: false
+    hasVisualContent: true
+    fixedWidth: barContentRow.implicitWidth + Style.space(10)
     active: !root.muted && root.p1Count > 0
     dimmed: root.inboxTasks.length === 0 || root.muted
     tooltipText: "Zadania (LPM = lista · PPM = dodaj" + (root.muted ? " · wyciszone" : "") + "): "
@@ -818,62 +823,46 @@ Panel {
       + (root.agentReadyCount > 0 ? (" · " + root.agentReadyCount + " wykonane przez agenta") : "")
       + (root.agentNeedsInfoCount > 0 ? (" · " + root.agentNeedsInfoCount + " czeka na info") : "")
       + (root.agentWorkingCount > 0 ? (" · " + root.agentWorkingCount + " agent pracuje") : "")
-    iconComponent: Component {
-      Item {
-        Canvas {
-          anchors.centerIn: parent
-          width: Style.space(13)
-          height: Style.space(13)
-          property color strokeCol: (!root.muted && root.p1Count > 0) ? root.urgent : (root.muted ? root.dim : barBtn.foreground)
-          onStrokeColChanged: requestPaint()
-          onPaint: {
-            var ctx = getContext("2d")
-            ctx.clearRect(0, 0, width, height)
-            ctx.strokeStyle = strokeCol
-            ctx.lineWidth = 1.8
-            ctx.lineCap = "round"
-            ctx.lineJoin = "round"
-            ctx.beginPath()
-            ctx.moveTo(2.0, 6.8)
-            ctx.lineTo(5.3, 10.2)
-            ctx.lineTo(11.2, 3.0)
-            ctx.stroke()
-          }
+
+    Row {
+      id: barContentRow
+      anchors.centerIn: parent
+      spacing: Style.space(3)
+
+      Canvas {
+        anchors.verticalCenter: parent.verticalCenter
+        width: Style.space(12)
+        height: Style.space(12)
+        property color strokeCol: (!root.muted && root.p1Count > 0) ? root.urgent : (root.muted ? root.dim : barBtn.foreground)
+        onStrokeColChanged: requestPaint()
+        onPaint: {
+          var ctx = getContext("2d")
+          ctx.clearRect(0, 0, width, height)
+          ctx.strokeStyle = strokeCol
+          ctx.lineWidth = 1.85
+          ctx.lineCap = "round"
+          ctx.lineJoin = "round"
+          ctx.beginPath()
+          ctx.moveTo(1.8, 6.3)
+          ctx.lineTo(4.9, 9.4)
+          ctx.lineTo(10.3, 2.8)
+          ctx.stroke()
         }
       }
-    }
-    onPressed: function(buttonCode) {
-      if (buttonCode === Qt.RightButton) {
-        root.openQuickAddFromShortcut()
-      } else {
-        if (root.opened && root.quickAddOpen) root.quickAddOpen = false
-        else { root.quickAddOpen = false; root.toggle() }
+
+      Text {
+        id: barCountText
+        visible: root.inboxTasks.length > 0
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: String(root.p1Count > 0 ? root.p1Count : root.inboxTasks.length)
+        color: (!root.muted && root.p1Count > 0) ? root.urgent : (root.muted ? root.dim : barBtn.foreground)
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.body
+        font.weight: root.muted ? Font.Normal : Font.DemiBold
       }
     }
-  }
 
-  WidgetButton {
-    id: barCount
-    anchors.left: barBtn.right
-    anchors.top: parent.top
-    anchors.bottom: parent.bottom
-    bar: root.bar
-    visible: root.inboxTasks.length > 0
-    labelVisible: false
-    hasVisualContent: visible
-    fixedWidth: barCountText.implicitWidth + Style.space(6)
-    active: !root.muted && root.p1Count > 0
-    tooltipText: barBtn.tooltipText
-    Text {
-      id: barCountText
-      anchors.centerIn: parent
-      textFormat: Text.PlainText
-      text: String(root.p1Count > 0 ? root.p1Count : root.inboxTasks.length)
-      color: (!root.muted && root.p1Count > 0) ? root.urgent : (root.muted ? root.dim : barCount.foreground)
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.body
-      font.weight: root.muted ? Font.Normal : Font.DemiBold
-    }
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton) {
         root.openQuickAddFromShortcut()
@@ -930,6 +919,32 @@ Panel {
         PanelHero {
           width: parent.width
           title: root.quickAddOpen ? "Nowe zadanie" : "Zadania"
+          iconComponent: Component {
+            Item {
+              width: Style.font.display
+              height: Style.font.display
+              Canvas {
+                anchors.centerIn: parent
+                width: Style.space(15)
+                height: Style.space(15)
+                property color strokeCol: root.p1Count > 0 && !root.muted ? root.urgent : root.foreground
+                onStrokeColChanged: requestPaint()
+                onPaint: {
+                  var ctx = getContext("2d")
+                  ctx.clearRect(0, 0, width, height)
+                  ctx.strokeStyle = strokeCol
+                  ctx.lineWidth = 1.9
+                  ctx.lineCap = "round"
+                  ctx.lineJoin = "round"
+                  ctx.beginPath()
+                  ctx.moveTo(2.2, 7.9)
+                  ctx.lineTo(6.1, 11.8)
+                  ctx.lineTo(13.0, 3.4)
+                  ctx.stroke()
+                }
+              }
+            }
+          }
           meta: root.quickAddOpen
             ? (root.effectiveNewDue !== ""
                 ? ("Termin: " + Nlp.humanDateLabel(root.effectiveNewDue, root.todayStr, root.effectiveNewTime))
@@ -951,7 +966,7 @@ Panel {
                 }
               }
               PanelActionButton {
-                iconText: root.muted ? "🔕" : "🔔"
+                iconText: root.muted ? "󰓵" : "󰓴"
                 foreground: root.muted ? root.dim : root.foreground
                 fontFamily: root.fontFamily
                 tooltipText: root.muted ? "Włącz czerwony alert na pasku (M)" : "Wycisz czerwony alert na pasku (M)"
@@ -973,10 +988,10 @@ Panel {
           visible: !root.quickAddOpen && root.editingTask === null && root.scopeFilter !== "done"
           width: parent.width
           height: Style.space(29)
-          radius: Style.space(6)
-          color: root.withAlpha(root.foreground, 0.06)
+          radius: height / 2
+          color: searchField.activeFocus ? root.withAlpha(root.foreground, 0.10) : root.withAlpha(root.foreground, 0.06)
           border.width: 1
-          border.color: searchField.activeFocus ? root.urgent : root.borderCol
+          border.color: searchField.activeFocus ? Color.accent : root.borderCol
 
           RowLayout {
             anchors.fill: parent
@@ -1027,7 +1042,7 @@ Panel {
               visible: searchField.text.length > 0
               width: Style.space(18)
               height: Style.space(18)
-              radius: Style.space(4)
+              radius: height / 2
               color: clrSrchArea.containsMouse ? root.withAlpha(root.foreground, 0.16) : "transparent"
               Text {
                 anchors.centerIn: parent
@@ -1838,7 +1853,7 @@ Panel {
         Flow {
           visible: !root.quickAddOpen
           width: parent.width
-          spacing: Style.space(5)
+          spacing: Style.space(6)
           Repeater {
             model: [
               { id: "inbox", label: "Inbox" },
@@ -1847,24 +1862,29 @@ Panel {
               { id: "opportunities", label: "Opportunities" }
             ]
             Rectangle {
+              id: scPill
               required property var modelData
-              width: scTxt.implicitWidth + Style.space(14)
+              readonly property bool sel: root.scopeFilter === modelData.id
+              width: scTxt.implicitWidth + Style.space(16)
               height: Style.space(24)
-              radius: Style.space(6)
-              color: root.scopeFilter === modelData.id ? root.withAlpha(root.foreground, 0.20) : root.subtleBg
+              radius: height / 2
+              color: scPill.sel ? root.withAlpha(root.foreground, 0.22)
+                : (scArea.containsMouse ? root.withAlpha(root.foreground, 0.08) : "transparent")
               border.width: 1
-              border.color: root.scopeFilter === modelData.id ? root.foreground : "transparent"
+              border.color: scPill.sel ? root.withAlpha(root.foreground, 0.55) : root.borderCol
               Text {
                 id: scTxt
                 anchors.centerIn: parent
-                text: modelData.label
-                color: root.scopeFilter === modelData.id ? root.foreground : root.dim
+                text: scPill.modelData.label
+                color: scPill.sel ? root.foreground : root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
-                font.weight: root.scopeFilter === modelData.id ? Font.DemiBold : Font.Normal
+                font.weight: scPill.sel ? Font.DemiBold : Font.Normal
               }
               MouseArea {
+                id: scArea
                 anchors.fill: parent
+                hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: {
                   root.scopeFilter = modelData.id
@@ -1875,24 +1895,29 @@ Panel {
           }
 
           Rectangle {
+            id: agScPill
             visible: root.agentTaskCount > 0
-            width: agScTxt.implicitWidth + Style.space(12)
+            readonly property bool sel: root.scopeFilter === "agent"
+            width: agScTxt.implicitWidth + Style.space(14)
             height: Style.space(24)
-            radius: Style.space(6)
-            color: root.scopeFilter === "agent" ? root.withAlpha(Qt.color("#14b8a6"), 0.26) : root.withAlpha(Qt.color("#14b8a6"), 0.10)
+            radius: height / 2
+            color: agScPill.sel ? root.withAlpha(Qt.color("#14b8a6"), 0.26)
+              : (agScArea.containsMouse ? root.withAlpha(Qt.color("#14b8a6"), 0.14) : root.withAlpha(Qt.color("#14b8a6"), 0.08))
             border.width: 1
-            border.color: root.scopeFilter === "agent" ? Qt.color("#14b8a6") : root.withAlpha(Qt.color("#14b8a6"), 0.45)
+            border.color: agScPill.sel ? Qt.color("#14b8a6") : root.withAlpha(Qt.color("#14b8a6"), 0.45)
             Text {
               id: agScTxt
               anchors.centerIn: parent
               text: "⊙ Agent (" + root.agentTaskCount + ")"
-              color: root.scopeFilter === "agent" ? root.foreground : Qt.color("#14b8a6")
+              color: agScPill.sel ? root.foreground : Qt.color("#14b8a6")
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               font.weight: Font.DemiBold
             }
             MouseArea {
+              id: agScArea
               anchors.fill: parent
+              hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
               onClicked: {
                 root.scopeFilter = (root.scopeFilter === "agent" ? "inbox" : "agent")
@@ -1903,12 +1928,13 @@ Panel {
 
           Rectangle {
             visible: root.scopeFilter !== "opportunities" && root.scopeFilter !== "done" && root.scopeFilter !== "agent"
-            width: sdTxt.implicitWidth + Style.space(12)
+            width: sdTxt.implicitWidth + Style.space(14)
             height: Style.space(24)
-            radius: Style.space(6)
-            color: root.showSomeday ? root.withAlpha(root.foreground, 0.20) : "transparent"
+            radius: height / 2
+            color: root.showSomeday ? root.withAlpha(root.foreground, 0.22)
+              : (sdArea.containsMouse ? root.withAlpha(root.foreground, 0.08) : "transparent")
             border.width: 1
-            border.color: root.showSomeday ? root.foreground : root.borderCol
+            border.color: root.showSomeday ? root.withAlpha(root.foreground, 0.55) : root.borderCol
             Text {
               id: sdTxt
               anchors.centerIn: parent
@@ -1918,19 +1944,22 @@ Panel {
               font.pixelSize: Style.font.caption
             }
             MouseArea {
+              id: sdArea
               anchors.fill: parent
+              hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
               onClicked: root.showSomeday = !root.showSomeday
             }
           }
 
           Rectangle {
-            width: dnTxt.implicitWidth + Style.space(12)
+            width: dnTxt.implicitWidth + Style.space(14)
             height: Style.space(24)
-            radius: Style.space(6)
-            color: root.scopeFilter === "done" ? root.withAlpha(root.foreground, 0.20) : "transparent"
+            radius: height / 2
+            color: root.scopeFilter === "done" ? root.withAlpha(root.foreground, 0.22)
+              : (dnArea.containsMouse ? root.withAlpha(root.foreground, 0.08) : "transparent")
             border.width: 1
-            border.color: root.scopeFilter === "done" ? root.foreground : root.borderCol
+            border.color: root.scopeFilter === "done" ? root.withAlpha(root.foreground, 0.55) : root.borderCol
             Text {
               id: dnTxt
               anchors.centerIn: parent
@@ -1941,7 +1970,9 @@ Panel {
               font.weight: root.scopeFilter === "done" ? Font.DemiBold : Font.Normal
             }
             MouseArea {
+              id: dnArea
               anchors.fill: parent
+              hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
               onClicked: root.scopeFilter = (root.scopeFilter === "done" ? "inbox" : "done")
             }
