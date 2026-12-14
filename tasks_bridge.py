@@ -600,8 +600,9 @@ def read_agent_runtime(agent_uids: set[str]) -> tuple[dict, dict[str, dict]]:
                     "  CASE "
                     "    WHEN s.source IN ('tui', 'cli') THEN 0 "
                     "    WHEN s.title LIKE 'truth-queue-drain%' THEN 1 "
-                    "    WHEN s.source = 'cron' THEN 2 "
-                    "    ELSE 3 "
+                    "    WHEN s.title LIKE 'tasks-agent-morning-brief%' THEN 2 "
+                    "    WHEN s.source = 'cron' THEN 3 "
+                    "    ELSE 4 "
                     "  END, "
                     "  s.started_at DESC "
                     "LIMIT 1",
