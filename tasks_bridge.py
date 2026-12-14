@@ -581,14 +581,31 @@ def read_agent_runtime(agent_uids: set[str]) -> tuple[dict, dict[str, dict]]:
                     info["steps"] = meta["activeSteps"]
                     info["model"] = meta["activeModel"]
                     continue
-                # Otherwise find the most recent cron session mentioning this task UID
+                # Find the real session that actually worked on this specific task UID:
+                # restrict to user/assistant messages (content or tool_calls) so bulk
+                # `caldav-tasks list` tool outputs never hijack unrelated tasks.
+                # Prefer interactive tui/cli sessions (if user already continued the task),
+                # then truth-queue-drain sessions, then other cron/local sessions.
                 cur.execute(
                     "SELECT s.id, s.model, s.message_count, s.ended_at "
                     "FROM sessions s "
-                    "WHERE s.source = 'cron' AND EXISTS ("
-                    "  SELECT 1 FROM messages m WHERE m.session_id = s.id AND instr(m.content, ?) > 0"
-                    ") ORDER BY s.started_at DESC LIMIT 1",
-                    (uid,),
+                    "WHERE s.source IN ('tui', 'cli', 'cron', 'local') AND EXISTS ("
+                    "  SELECT 1 FROM messages m "
+                    "  WHERE m.session_id = s.id "
+                    "    AND m.role IN ('user', 'assistant') "
+                    "    AND (instr(coalesce(m.content, ''), ?) > 0 "
+                    "         OR instr(coalesce(m.tool_calls, ''), ?) > 0)"
+                    ") "
+                    "ORDER BY "
+                    "  CASE "
+                    "    WHEN s.source IN ('tui', 'cli') THEN 0 "
+                    "    WHEN s.title LIKE 'truth-queue-drain%' THEN 1 "
+                    "    WHEN s.source = 'cron' THEN 2 "
+                    "    ELSE 3 "
+                    "  END, "
+                    "  s.started_at DESC "
+                    "LIMIT 1",
+                    (uid, uid),
                 )
                 row = cur.fetchone()
                 if row:
@@ -634,14 +651,15 @@ def _launch_tui(title: str, inner_cmd: list[str]) -> dict:
         return {"ok": False, "error": str(e)}
 
 
-def open_hermes_session(session_id: str) -> dict:
+def open_hermes_session(session_id: str, title: str = "") -> dict:
     sid = str(session_id or "").strip()
     if not sid or not re.match(r"^[A-Za-z0-9._:-]+$", sid):
         return {"ok": False, "error": "invalid session id"}
     hermes_bin = Path.home() / ".local" / "bin" / "hermes"
     exe = str(hermes_bin) if hermes_bin.is_file() else (shutil.which("hermes") or "hermes")
+    label = str(title or "").strip()[:36] or sid[:18]
     return _launch_tui(
-        f"Hermes · {sid[:18]}",
+        f"Hermes · {label}",
         [exe, "chat", "--tui", "--resume", sid],
     )
 
@@ -861,7 +879,8 @@ def main() -> int:
 
         if cmd == "open_session":
             sid = sys.argv[2] if len(sys.argv) > 2 else ""
-            print(json.dumps(open_hermes_session(sid), ensure_ascii=False))
+            title = sys.argv[3] if len(sys.argv) > 3 else ""
+            print(json.dumps(open_hermes_session(sid, title), ensure_ascii=False))
             return 0
 
         if cmd == "reply_task":

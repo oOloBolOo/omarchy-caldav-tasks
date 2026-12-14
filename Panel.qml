@@ -542,9 +542,9 @@ Panel {
     runMutation(["/usr/bin/python3", root.bridgePath, "agent", col, uid, turningOn ? "on" : "off"])
   }
 
-  function openAgentSession(sessionId) {
+  function openAgentSession(sessionId, title) {
     if (!sessionId || sessionId.length === 0) return
-    sessionOpener.command = ["/usr/bin/python3", root.bridgePath, "open_session", sessionId]
+    sessionOpener.command = ["/usr/bin/python3", root.bridgePath, "open_session", sessionId, String(title || "")]
     sessionOpener.running = true
     root.close()
   }
@@ -861,32 +861,18 @@ Panel {
     visible: root.inboxTasks.length > 0
     labelVisible: false
     hasVisualContent: visible
-    fixedWidth: barCountRow.implicitWidth + Style.space(6)
+    fixedWidth: barCountText.implicitWidth + Style.space(6)
     active: !root.muted && root.p1Count > 0
     tooltipText: barBtn.tooltipText
-    Row {
-      id: barCountRow
+    Text {
+      id: barCountText
       anchors.centerIn: parent
-      spacing: Style.space(4)
-      Text {
-        anchors.verticalCenter: parent.verticalCenter
-        textFormat: Text.PlainText
-        text: String(root.p1Count > 0 ? root.p1Count : root.inboxTasks.length)
-        color: (!root.muted && root.p1Count > 0) ? root.urgent : (root.muted ? root.dim : barCount.foreground)
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.body
-        font.weight: root.muted ? Font.Normal : Font.DemiBold
-      }
-      Text {
-        visible: root.agentReadyCount > 0 || root.agentNeedsInfoCount > 0
-        anchors.verticalCenter: parent.verticalCenter
-        textFormat: Text.PlainText
-        text: "⊙ " + (root.agentReadyCount + root.agentNeedsInfoCount)
-        color: root.barAgentColor
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.body
-        font.weight: root.muted ? Font.Normal : Font.DemiBold
-      }
+      textFormat: Text.PlainText
+      text: String(root.p1Count > 0 ? root.p1Count : root.inboxTasks.length)
+      color: (!root.muted && root.p1Count > 0) ? root.urgent : (root.muted ? root.dim : barCount.foreground)
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.body
+      font.weight: root.muted ? Font.Normal : Font.DemiBold
     }
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton) {
@@ -2537,7 +2523,7 @@ Panel {
                           Text {
                             id: sesPillTxt
                             anchors.centerIn: parent
-                            text: (sesPill.isInteractiveReply || sesPill.isWorkingNoSid) ? "TUI ↗" : "Sesja ↗"
+                            text: sesPill.sid !== "" ? "Sesja ↗" : "TUI ↗"
                             color: sesPill.needsInfo ? Qt.color("#f59e0b") : Qt.color("#14b8a6")
                             font.family: root.fontFamily
                             font.pixelSize: Style.font.caption - 1
@@ -2550,10 +2536,10 @@ Panel {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                              if (sesPill.isInteractiveReply || sesPill.isWorkingNoSid) {
-                                root.replyToAgentTask(taskWrap.modelData)
+                              if (sesPill.sid !== "") {
+                                root.openAgentSession(sesPill.sid, taskWrap.modelData.summary || "")
                               } else {
-                                root.openAgentSession(sesPill.sid)
+                                root.replyToAgentTask(taskWrap.modelData)
                               }
                             }
                           }
@@ -2682,8 +2668,8 @@ Panel {
                               anchors.fill: parent
                               cursorShape: Qt.PointingHandCursor
                               onClicked: {
-                                if (expSesBtn.isReply || expSesBtn.isWorkingNoSid) root.replyToAgentTask(taskWrap.modelData)
-                                else root.openAgentSession(expSesBtn.sid)
+                                if (expSesBtn.sid !== "") root.openAgentSession(expSesBtn.sid, taskWrap.modelData.summary || "")
+                                else root.replyToAgentTask(taskWrap.modelData)
                               }
                             }
                           }
