@@ -883,6 +883,22 @@ def main() -> int:
             print(json.dumps(open_hermes_session(sid, title), ensure_ascii=False))
             return 0
 
+        if cmd == "open_url":
+            raw_url = sys.argv[2].strip() if len(sys.argv) > 2 else ""
+            if raw_url.startswith(("https://", "http://", "file://", "mailto:", "tg://", "paseo://")):
+                opener = shutil.which("xdg-open") or "/usr/bin/xdg-open"
+                subprocess.Popen(
+                    [opener, raw_url],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                print(json.dumps({"ok": True}))
+            else:
+                print(json.dumps({"ok": False, "error": "unsupported url scheme"}))
+            return 0
+
         if cmd == "reply_task":
             uid = sys.argv[2] if len(sys.argv) > 2 else ""
             title = sys.argv[3] if len(sys.argv) > 3 else ""

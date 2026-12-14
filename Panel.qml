@@ -16,11 +16,93 @@ Panel {
     return Qt.rgba(c.r, c.g, c.b, a)
   }
 
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+  }
+
+  function formatPlainChunk(chunk) {
+    var esc = escapeHtml(chunk)
+    esc = esc.replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+    esc = esc.replace(/\r?\n/g, "<br/>")
+    return esc
+  }
+
+  function normalizeLinkTarget(raw) {
+    var u = String(raw || "").trim()
+    if (/^https?:\/\//i.test(u) || /^file:\/\//i.test(u) || /^mailto:/i.test(u)) return u
+    if (/^www\./i.test(u)) return "https://" + u
+    if (u.indexOf("~/") === 0) return "file:///home/olo/" + u.slice(2)
+    if (u.indexOf("queue/proposals/") === 0) return "file:///home/olo/truth/" + u
+    return u
+  }
+
+  function stripTrailingPunct(url) {
+    var u = url
+    var trail = ""
+    while (u.length > 0) {
+      var ch = u.charAt(u.length - 1)
+      if (ch === "." || ch === "," || ch === ";" || ch === ":" || ch === "!" || ch === "?" || ch === "]" || ch === "}" || ch === "'" || ch === "\"") {
+        trail = ch + trail
+        u = u.slice(0, -1)
+      } else if (ch === ")") {
+        var opens = (u.match(/\(/g) || []).length
+        var closes = (u.match(/\)/g) || []).length
+        if (closes > opens) {
+          trail = ch + trail
+          u = u.slice(0, -1)
+        } else {
+          break
+        }
+      } else {
+        break
+      }
+    }
+    return { url: u, trail: trail }
+  }
+
   function linkifyPlainText(str) {
     var s = String(str || "")
-    s = s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
-    s = s.replace(/(https?:\/\/[^\s<>"')]+)/g, '<a href="$1">$1</a>')
-    return s
+    if (s.length === 0) return ""
+    var re = /\[([^\]]+)\]\((https?:\/\/[^\s)]+|www\.[^\s)]+|~\/[^\s)]+)\)|(https?:\/\/[^\s<>"]+)|(\bwww\.[A-Za-z0-9.-]+\.[A-Za-z]{2,}[^\s<>"]*)|(~\/[A-Za-z0-9._\/-]+)|(\bqueue\/proposals\/[A-Za-z0-9._\/-]+)/g
+    var out = ""
+    var lastIdx = 0
+    var m
+    while ((m = re.exec(s)) !== null) {
+      if (m.index > lastIdx) {
+        out += formatPlainChunk(s.slice(lastIdx, m.index))
+      }
+      if (m[1] !== undefined && m[2] !== undefined) {
+        var mdHref = escapeHtml(normalizeLinkTarget(m[2]))
+        var mdLabel = escapeHtml(m[1])
+        out += '<a href="' + mdHref + '">' + mdLabel + '</a>'
+      } else {
+        var rawTok = m[3] || m[4] || m[5] || m[6] || ""
+        var split = stripTrailingPunct(rawTok)
+        if (split.url.length > 0) {
+          var href = escapeHtml(normalizeLinkTarget(split.url))
+          out += '<a href="' + href + '">' + escapeHtml(split.url) + '</a>'
+        }
+        if (split.trail.length > 0) {
+          out += formatPlainChunk(split.trail)
+        }
+      }
+      lastIdx = re.lastIndex
+    }
+    if (lastIdx < s.length) {
+      out += formatPlainChunk(s.slice(lastIdx))
+    }
+    return out
+  }
+
+  function openLink(link) {
+    var url = String(link || "").trim()
+    if (!url) return
+    linkOpener.command = ["/usr/bin/python3", root.bridgePath, "open_url", url]
+    linkOpener.running = true
   }
 
   readonly property color foreground: (bar && bar.foreground) ? bar.foreground : (Color.foreground ? Color.foreground : Qt.color("#e5e7eb"))
@@ -741,6 +823,10 @@ Panel {
 
   Process {
     id: sessionOpener
+  }
+
+  Process {
+    id: linkOpener
   }
 
   Timer {
@@ -2472,7 +2558,7 @@ Panel {
                             text: root.linkifyPlainText(taskWrap.modelData.summary)
                             textFormat: Text.StyledText
                             linkColor: Qt.color("#38bdf8")
-                            onLinkActivated: function(link) { Qt.openUrlExternally(link) }
+                            onLinkActivated: function(link) { root.openLink(link) }
                             color: root.foreground
                             font.family: root.fontFamily
                             font.pixelSize: taskWrap.isSub ? Style.font.body - 1 : Style.font.body
@@ -2489,16 +2575,20 @@ Panel {
                             text: {
                               if (aState === "working") {
                                 if (aQueue === "queued" && root.nextDrainSec >= 0) {
-                                  return "⊙ W kolejce · drain za " + root.formatCountdown(root.nextDrainSec)
+                                  return root.escapeHtml("⊙ W kolejce · drain za " + root.formatCountdown(root.nextDrainSec))
                                 }
-                                return "⊙ " + (aStatus || "Agent pracuje…")
+                                return root.linkifyPlainText("⊙ " + (aStatus || "Agent pracuje…"))
                               }
-                              if (aState === "ready") return "✓ " + (aStatus || "Gotowy szkic — sprawdź")
-                              if (aState === "needs_info") return "❓ " + (aStatus || "Pytanie — sprawdź sesję / Telegram")
-                              return "⊙ " + aStatus
+                              if (aState === "ready") return root.linkifyPlainText("✓ " + (aStatus || "Gotowy szkic — sprawdź"))
+                              if (aState === "needs_info") return root.linkifyPlainText("❓ " + (aStatus || "Pytanie — sprawdź sesję / Telegram"))
+                              return root.linkifyPlainText("⊙ " + aStatus)
                             }
-                            textFormat: Text.PlainText
+                            textFormat: Text.StyledText
+                            linkColor: Qt.color("#38bdf8")
+                            onLinkActivated: function(link) { root.openLink(link) }
                             elide: Text.ElideRight
+                            maximumLineCount: 2
+                            wrapMode: Text.Wrap
                             color: root.agentColor(aState || "ready")
                             font.family: root.fontFamily
                             font.pixelSize: Style.font.caption - 1
@@ -2627,7 +2717,7 @@ Panel {
                           text: root.linkifyPlainText(taskWrap.modelData.description || "")
                           textFormat: Text.StyledText
                           linkColor: Qt.color("#38bdf8")
-                          onLinkActivated: function(link) { Qt.openUrlExternally(link) }
+                          onLinkActivated: function(link) { root.openLink(link) }
                           color: root.dim
                           font.family: root.fontFamily
                           font.pixelSize: Style.font.caption
