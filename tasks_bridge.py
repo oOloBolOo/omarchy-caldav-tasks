@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -743,6 +744,12 @@ def fetch_all() -> dict:
         steps = int(rt.get("steps") or 0)
         model_short = rt.get("model", "")
 
+        # Un-delegated task: no agent label and not actively running right now ->
+        # old append-only "Agent ·" description lines must never resurrect agent state.
+        if a_state == "" and q_status != "running":
+            a_status = ""
+            q_status = ""
+
         # Upgrade stale "W kolejce" line when Hermes has already started working on it
         if q_status == "running" and (not a_status or a_status.startswith("W kolejce")):
             if steps > 0 and model_short:
@@ -894,7 +901,7 @@ def main() -> int:
                     put_task(base, user, pwd, col, match)
                     enqueue_agent_job(col, match)
                 else:
-                    match["labels"] = [x for x in labels if x != "agent"]
+                    match["labels"] = [x for x in labels if x not in ("agent", "gotowy-szkic", "potrzebuje-info")]
                     put_task(base, user, pwd, col, match)
                     cancel_queued_agent_job(uid)
             print(json.dumps(fetch_all(), ensure_ascii=False))

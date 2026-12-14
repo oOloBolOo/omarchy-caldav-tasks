@@ -16,6 +16,13 @@ Panel {
     return Qt.rgba(c.r, c.g, c.b, a)
   }
 
+  function linkifyPlainText(str) {
+    var s = String(str || "")
+    s = s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+    s = s.replace(/(https?:\/\/[^\s<>"')]+)/g, '<a href="$1">$1</a>')
+    return s
+  }
+
   readonly property color foreground: (bar && bar.foreground) ? bar.foreground : (Color.foreground ? Color.foreground : Qt.color("#e5e7eb"))
   readonly property color urgent: (bar && bar.urgent) ? bar.urgent : (Color.urgent ? Color.urgent : Qt.color("#ef4444"))
   readonly property color dim: withAlpha(foreground, 0.58)
@@ -239,14 +246,6 @@ Panel {
       if ((inboxTasks[i].agentState || "") === "working") c++
     }
     return c
-  }
-
-  readonly property string barAgentText: {
-    var parts = []
-    if (agentReadyCount > 0) parts.push("⊙ " + agentReadyCount)
-    if (agentNeedsInfoCount > 0) parts.push("? " + agentNeedsInfoCount)
-    if (parts.length === 0 && agentWorkingCount > 0) parts.push("⊙ " + agentWorkingCount)
-    return parts.join(" · ")
   }
 
   readonly property color barAgentColor: {
@@ -517,7 +516,7 @@ Panel {
   function toggleAgentTask(taskObj) {
     var col = taskObj.collection
     var uid = taskObj.uid
-    var turningOn = (taskObj.agentState || "") !== "working"
+    var turningOn = (taskObj.agentState || "") === ""
     var next = []
     for (var i = 0; i < allTasks.length; i++) {
       var t = Object.assign({}, allTasks[i])
@@ -529,9 +528,12 @@ Panel {
           t.labels = lbls
           t.agentState = "working"
           t.agentStatus = "W kolejce — przekazano agentowi"
+          t.agentQueueStatus = "queued"
         } else {
-          t.labels = lbls.filter(function(x) { return x !== "agent" })
+          t.labels = lbls.filter(function(x) { return agentStateLabels.indexOf(x) === -1 })
           t.agentState = ""
+          t.agentStatus = ""
+          t.agentQueueStatus = ""
         }
       }
       next.push(t)
@@ -706,7 +708,7 @@ Panel {
     worker.running = true
   }
 
-  implicitWidth: barBtn.implicitWidth + (barCount.visible ? barCount.implicitWidth : 0) + (barAgentCount.visible ? barAgentCount.implicitWidth : 0)
+  implicitWidth: barBtn.implicitWidth + (barCount.visible ? barCount.implicitWidth : 0)
   implicitHeight: barBtn.implicitHeight
 
   Component.onCompleted: {
@@ -802,22 +804,6 @@ Panel {
     onTriggered: root.syncNow()
   }
 
-  TextMetrics {
-    id: countMetrics
-    font.family: root.fontFamily
-    font.pixelSize: Style.font.body
-    font.weight: Font.DemiBold
-    text: String(root.p1Count > 0 ? root.p1Count : root.inboxTasks.length)
-  }
-
-  TextMetrics {
-    id: agentBarMetrics
-    font.family: root.fontFamily
-    font.pixelSize: Style.font.body
-    font.weight: Font.DemiBold
-    text: root.barAgentText
-  }
-
   BarIconButton {
     id: barBtn
     anchors.left: parent.left
@@ -875,17 +861,32 @@ Panel {
     visible: root.inboxTasks.length > 0
     labelVisible: false
     hasVisualContent: visible
-    fixedWidth: countMetrics.width + Style.space(6)
+    fixedWidth: barCountRow.implicitWidth + Style.space(6)
     active: !root.muted && root.p1Count > 0
     tooltipText: barBtn.tooltipText
-    Text {
-      anchors.verticalCenter: parent.verticalCenter
-      textFormat: Text.PlainText
-      text: String(root.p1Count > 0 ? root.p1Count : root.inboxTasks.length)
-      color: (!root.muted && root.p1Count > 0) ? root.urgent : (root.muted ? root.dim : barCount.foreground)
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.body
-      font.weight: root.muted ? Font.Normal : Font.DemiBold
+    Row {
+      id: barCountRow
+      anchors.centerIn: parent
+      spacing: Style.space(4)
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: String(root.p1Count > 0 ? root.p1Count : root.inboxTasks.length)
+        color: (!root.muted && root.p1Count > 0) ? root.urgent : (root.muted ? root.dim : barCount.foreground)
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.body
+        font.weight: root.muted ? Font.Normal : Font.DemiBold
+      }
+      Text {
+        visible: root.agentReadyCount > 0 || root.agentNeedsInfoCount > 0
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: "⊙ " + (root.agentReadyCount + root.agentNeedsInfoCount)
+        color: root.barAgentColor
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.body
+        font.weight: root.muted ? Font.Normal : Font.DemiBold
+      }
     }
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton) {
@@ -893,45 +894,6 @@ Panel {
       } else {
         if (root.opened && root.quickAddOpen) root.quickAddOpen = false
         else { root.quickAddOpen = false; root.toggle() }
-      }
-    }
-  }
-
-  WidgetButton {
-    id: barAgentCount
-    anchors.left: barCount.visible ? barCount.right : barBtn.right
-    anchors.top: parent.top
-    anchors.bottom: parent.bottom
-    bar: root.bar
-    visible: root.barAgentText.length > 0
-    labelVisible: false
-    hasVisualContent: visible
-    fixedWidth: agentBarMetrics.width + Style.space(8)
-    active: !root.muted && (root.agentNeedsInfoCount > 0 || root.agentReadyCount > 0)
-    tooltipText: "Agenci (kliknij, aby filtrować): "
-      + root.agentReadyCount + " gotowych · "
-      + root.agentNeedsInfoCount + " pytań · "
-      + root.agentWorkingCount + " w toku"
-    Text {
-      anchors.centerIn: parent
-      textFormat: Text.PlainText
-      text: root.barAgentText
-      color: root.barAgentColor
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.body
-      font.weight: root.muted ? Font.Normal : Font.DemiBold
-    }
-    onPressed: function(buttonCode) {
-      if (buttonCode === Qt.RightButton) {
-        root.openQuickAddFromShortcut()
-      } else {
-        root.quickAddOpen = false
-        if (root.opened && root.scopeFilter === "agent") {
-          root.close()
-        } else {
-          root.scopeFilter = "agent"
-          if (!root.opened) root.open()
-        }
       }
     }
   }
@@ -2399,6 +2361,7 @@ Panel {
                     MouseArea {
                       id: cardHover
                       anchors.fill: parent
+                      z: -1
                       hoverEnabled: true
                       acceptedButtons: Qt.LeftButton | Qt.RightButton
                       cursorShape: Qt.PointingHandCursor
@@ -2489,8 +2452,10 @@ Panel {
 
                           Text {
                             width: parent.width
-                            text: taskWrap.modelData.summary
-                            textFormat: Text.PlainText
+                            text: root.linkifyPlainText(taskWrap.modelData.summary)
+                            textFormat: Text.StyledText
+                            linkColor: Qt.color("#38bdf8")
+                            onLinkActivated: function(link) { Qt.openUrlExternally(link) }
                             color: root.foreground
                             font.family: root.fontFamily
                             font.pixelSize: taskWrap.isSub ? Style.font.body - 1 : Style.font.body
@@ -2502,7 +2467,7 @@ Panel {
                             readonly property string aState: taskWrap.modelData.agentState || ""
                             readonly property string aStatus: taskWrap.modelData.agentStatus || ""
                             readonly property string aQueue: taskWrap.modelData.agentQueueStatus || ""
-                            visible: aState !== "" || aStatus !== ""
+                            visible: aState !== ""
                             width: parent.width
                             text: {
                               if (aState === "working") {
@@ -2557,7 +2522,8 @@ Panel {
                           readonly property string aState: taskWrap.modelData.agentState || ""
                           readonly property bool needsInfo: aState === "needs_info"
                           readonly property bool isInteractiveReply: aState === "needs_info" || aState === "ready"
-                          visible: sesPill.sid !== "" || sesPill.isInteractiveReply
+                          readonly property bool isWorkingNoSid: aState === "working" && sid === ""
+                          visible: sesPill.sid !== "" || sesPill.isInteractiveReply || sesPill.isWorkingNoSid
                           Layout.alignment: Qt.AlignTop
                           Layout.preferredWidth: sesPillTxt.implicitWidth + Style.space(10)
                           Layout.preferredHeight: Style.space(20)
@@ -2571,7 +2537,7 @@ Panel {
                           Text {
                             id: sesPillTxt
                             anchors.centerIn: parent
-                            text: sesPill.isInteractiveReply ? "TUI ↗" : "Sesja ↗"
+                            text: (sesPill.isInteractiveReply || sesPill.isWorkingNoSid) ? "TUI ↗" : "Sesja ↗"
                             color: sesPill.needsInfo ? Qt.color("#f59e0b") : Qt.color("#14b8a6")
                             font.family: root.fontFamily
                             font.pixelSize: Style.font.caption - 1
@@ -2584,7 +2550,7 @@ Panel {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                              if (sesPill.isInteractiveReply) {
+                              if (sesPill.isInteractiveReply || sesPill.isWorkingNoSid) {
                                 root.replyToAgentTask(taskWrap.modelData)
                               } else {
                                 root.openAgentSession(sesPill.sid)
@@ -2641,8 +2607,10 @@ Panel {
                         Text {
                           visible: (taskWrap.modelData.description || "").length > 0
                           width: parent.width - Style.space(24)
-                          text: taskWrap.modelData.description || ""
-                          textFormat: Text.PlainText
+                          text: root.linkifyPlainText(taskWrap.modelData.description || "")
+                          textFormat: Text.StyledText
+                          linkColor: Qt.color("#38bdf8")
+                          onLinkActivated: function(link) { Qt.openUrlExternally(link) }
                           color: root.dim
                           font.family: root.fontFamily
                           font.pixelSize: Style.font.caption
@@ -2693,7 +2661,8 @@ Panel {
                             readonly property string sid: taskWrap.modelData.agentSessionId || ""
                             readonly property string aState: taskWrap.modelData.agentState || ""
                             readonly property bool isReply: aState === "ready" || aState === "needs_info"
-                            visible: expSesBtn.sid !== "" || expSesBtn.isReply
+                            readonly property bool isWorkingNoSid: aState === "working" && sid === ""
+                            visible: expSesBtn.sid !== "" || expSesBtn.isReply || expSesBtn.isWorkingNoSid
                             Layout.preferredWidth: expSesTxt.implicitWidth + Style.space(10)
                             Layout.preferredHeight: Style.space(19)
                             radius: Style.space(4)
@@ -2713,7 +2682,7 @@ Panel {
                               anchors.fill: parent
                               cursorShape: Qt.PointingHandCursor
                               onClicked: {
-                                if (expSesBtn.isReply) root.replyToAgentTask(taskWrap.modelData)
+                                if (expSesBtn.isReply || expSesBtn.isWorkingNoSid) root.replyToAgentTask(taskWrap.modelData)
                                 else root.openAgentSession(expSesBtn.sid)
                               }
                             }
