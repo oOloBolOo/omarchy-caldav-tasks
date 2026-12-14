@@ -217,6 +217,45 @@ Panel {
     return c
   }
 
+  readonly property int agentReadyCount: {
+    var c = 0
+    for (var i = 0; i < inboxTasks.length; i++) {
+      if ((inboxTasks[i].agentState || "") === "ready") c++
+    }
+    return c
+  }
+
+  readonly property int agentNeedsInfoCount: {
+    var c = 0
+    for (var i = 0; i < inboxTasks.length; i++) {
+      if ((inboxTasks[i].agentState || "") === "needs_info") c++
+    }
+    return c
+  }
+
+  readonly property int agentWorkingCount: {
+    var c = 0
+    for (var i = 0; i < inboxTasks.length; i++) {
+      if ((inboxTasks[i].agentState || "") === "working") c++
+    }
+    return c
+  }
+
+  readonly property string barAgentText: {
+    var parts = []
+    if (agentReadyCount > 0) parts.push("⊙ " + agentReadyCount)
+    if (agentNeedsInfoCount > 0) parts.push("? " + agentNeedsInfoCount)
+    if (parts.length === 0 && agentWorkingCount > 0) parts.push("⊙ " + agentWorkingCount)
+    return parts.join(" · ")
+  }
+
+  readonly property color barAgentColor: {
+    if (root.muted) return root.dim
+    if (agentNeedsInfoCount > 0) return Qt.color("#f59e0b")
+    if (agentReadyCount > 0) return Qt.color("#22c55e")
+    return Qt.color("#14b8a6")
+  }
+
   readonly property var availableLabels: {
     var counts = {}
     for (var i = 0; i < allTasks.length; i++) {
@@ -667,7 +706,7 @@ Panel {
     worker.running = true
   }
 
-  implicitWidth: barBtn.implicitWidth + (barCount.visible ? barCount.implicitWidth : 0)
+  implicitWidth: barBtn.implicitWidth + (barCount.visible ? barCount.implicitWidth : 0) + (barAgentCount.visible ? barAgentCount.implicitWidth : 0)
   implicitHeight: barBtn.implicitHeight
 
   Component.onCompleted: {
@@ -771,6 +810,14 @@ Panel {
     text: String(root.p1Count > 0 ? root.p1Count : root.inboxTasks.length)
   }
 
+  TextMetrics {
+    id: agentBarMetrics
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.body
+    font.weight: Font.DemiBold
+    text: root.barAgentText
+  }
+
   BarIconButton {
     id: barBtn
     anchors.left: parent.left
@@ -780,7 +827,11 @@ Panel {
     bar: root.bar
     active: !root.muted && root.p1Count > 0
     dimmed: root.inboxTasks.length === 0 || root.muted
-    tooltipText: "Zadania (LPM = lista · PPM = dodaj" + (root.muted ? " · wyciszone" : "") + "): " + root.p1Count + " pilnych (P1) · " + root.inboxTasks.length + " aktywnych"
+    tooltipText: "Zadania (LPM = lista · PPM = dodaj" + (root.muted ? " · wyciszone" : "") + "): "
+      + root.p1Count + " pilnych (P1) · " + root.inboxTasks.length + " aktywnych"
+      + (root.agentReadyCount > 0 ? (" · " + root.agentReadyCount + " wykonane przez agenta") : "")
+      + (root.agentNeedsInfoCount > 0 ? (" · " + root.agentNeedsInfoCount + " czeka na info") : "")
+      + (root.agentWorkingCount > 0 ? (" · " + root.agentWorkingCount + " agent pracuje") : "")
     iconComponent: Component {
       Item {
         Canvas {
@@ -842,6 +893,45 @@ Panel {
       } else {
         if (root.opened && root.quickAddOpen) root.quickAddOpen = false
         else { root.quickAddOpen = false; root.toggle() }
+      }
+    }
+  }
+
+  WidgetButton {
+    id: barAgentCount
+    anchors.left: barCount.visible ? barCount.right : barBtn.right
+    anchors.top: parent.top
+    anchors.bottom: parent.bottom
+    bar: root.bar
+    visible: root.barAgentText.length > 0
+    labelVisible: false
+    hasVisualContent: visible
+    fixedWidth: agentBarMetrics.width + Style.space(8)
+    active: !root.muted && (root.agentNeedsInfoCount > 0 || root.agentReadyCount > 0)
+    tooltipText: "Agenci (kliknij, aby filtrować): "
+      + root.agentReadyCount + " gotowych · "
+      + root.agentNeedsInfoCount + " pytań · "
+      + root.agentWorkingCount + " w toku"
+    Text {
+      anchors.centerIn: parent
+      textFormat: Text.PlainText
+      text: root.barAgentText
+      color: root.barAgentColor
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.body
+      font.weight: root.muted ? Font.Normal : Font.DemiBold
+    }
+    onPressed: function(buttonCode) {
+      if (buttonCode === Qt.RightButton) {
+        root.openQuickAddFromShortcut()
+      } else {
+        root.quickAddOpen = false
+        if (root.opened && root.scopeFilter === "agent") {
+          root.close()
+        } else {
+          root.scopeFilter = "agent"
+          if (!root.opened) root.open()
+        }
       }
     }
   }
@@ -2460,7 +2550,7 @@ Panel {
                           }
                         }
 
-                        // Direct "Sesja ↗" (while working) or "Odpowiedz ↗" (opens interactive chat when ready/needs_info)
+                        // Direct "TUI ↗" (while working) or "Odpowiedz ↗" (opens interactive Hermes TUI chat when ready/needs_info)
                         Rectangle {
                           id: sesPill
                           readonly property string sid: taskWrap.modelData.agentSessionId || ""
@@ -2469,8 +2559,8 @@ Panel {
                           readonly property bool isInteractiveReply: aState === "needs_info" || aState === "ready"
                           visible: sesPill.sid !== "" || sesPill.isInteractiveReply
                           Layout.alignment: Qt.AlignTop
-                          width: sesPillTxt.implicitWidth + Style.space(10)
-                          height: Style.space(20)
+                          Layout.preferredWidth: sesPillTxt.implicitWidth + Style.space(10)
+                          Layout.preferredHeight: Style.space(20)
                           radius: Style.space(5)
                           color: sesPill.needsInfo
                             ? (sesBtnArea.containsMouse ? root.withAlpha(Qt.color("#f59e0b"), 0.30) : root.withAlpha(Qt.color("#f59e0b"), 0.18))
@@ -2481,7 +2571,7 @@ Panel {
                           Text {
                             id: sesPillTxt
                             anchors.centerIn: parent
-                            text: sesPill.isInteractiveReply ? "Odpowiedz ↗" : "Sesja ↗"
+                            text: sesPill.isInteractiveReply ? "TUI ↗" : "Sesja ↗"
                             color: sesPill.needsInfo ? Qt.color("#f59e0b") : Qt.color("#14b8a6")
                             font.family: root.fontFamily
                             font.pixelSize: Style.font.caption - 1
@@ -2503,15 +2593,17 @@ Panel {
                           }
                         }
 
-                        // Hover-reveal Ben Louis "⊙ Agent" quick-delegate pill
+                        // Zero-reflow "⊙ Agent" quick-delegate button (fixed slot width; GPU-only opacity fade prevents hover lag)
                         Rectangle {
                           id: agPill
                           readonly property bool isWorking: (taskWrap.modelData.agentState || "") === "working"
-                          visible: cardHover.containsMouse || agBtnArea.containsMouse || agPill.isWorking
+                          readonly property bool shown: cardHover.containsMouse || agBtnArea.containsMouse || agPill.isWorking
                           Layout.alignment: Qt.AlignTop
-                          width: agPillTxt.implicitWidth + Style.space(10)
-                          height: Style.space(20)
+                          Layout.preferredWidth: agPill.isWorking ? Style.space(34) : Style.space(22)
+                          Layout.preferredHeight: Style.space(20)
                           radius: Style.space(5)
+                          opacity: agPill.shown ? 1.0 : 0.0
+                          Behavior on opacity { NumberAnimation { duration: 90 } }
                           color: agPill.isWorking
                             ? root.withAlpha(Qt.color("#14b8a6"), 0.26)
                             : (agBtnArea.containsMouse ? root.withAlpha(Qt.color("#14b8a6"), 0.22) : root.withAlpha(root.foreground, 0.08))
@@ -2531,6 +2623,7 @@ Panel {
                           MouseArea {
                             id: agBtnArea
                             anchors.fill: parent
+                            enabled: agPill.shown
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: root.toggleAgentTask(taskWrap.modelData)
@@ -2598,9 +2691,11 @@ Panel {
                           Rectangle {
                             id: expSesBtn
                             readonly property string sid: taskWrap.modelData.agentSessionId || ""
-                            visible: expSesBtn.sid !== ""
-                            width: expSesTxt.implicitWidth + Style.space(10)
-                            height: Style.space(19)
+                            readonly property string aState: taskWrap.modelData.agentState || ""
+                            readonly property bool isReply: aState === "ready" || aState === "needs_info"
+                            visible: expSesBtn.sid !== "" || expSesBtn.isReply
+                            Layout.preferredWidth: expSesTxt.implicitWidth + Style.space(10)
+                            Layout.preferredHeight: Style.space(19)
                             radius: Style.space(4)
                             color: root.withAlpha(Qt.color("#14b8a6"), 0.18)
                             border.width: 1
@@ -2608,7 +2703,7 @@ Panel {
                             Text {
                               id: expSesTxt
                               anchors.centerIn: parent
-                              text: "Hermes ↗"
+                              text: "Hermes TUI ↗"
                               color: Qt.color("#14b8a6")
                               font.family: root.fontFamily
                               font.pixelSize: Style.font.caption - 1
@@ -2617,7 +2712,10 @@ Panel {
                             MouseArea {
                               anchors.fill: parent
                               cursorShape: Qt.PointingHandCursor
-                              onClicked: root.openAgentSession(expSesBtn.sid)
+                              onClicked: {
+                                if (expSesBtn.isReply) root.replyToAgentTask(taskWrap.modelData)
+                                else root.openAgentSession(expSesBtn.sid)
+                              }
                             }
                           }
 

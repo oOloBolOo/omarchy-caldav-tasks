@@ -609,48 +609,79 @@ def read_agent_runtime(agent_uids: set[str]) -> tuple[dict, dict[str, dict]]:
     return meta, by_uid
 
 
+def _launch_tui(title: str, inner_cmd: list[str]) -> dict:
+    """Launch a lightweight terminal running Hermes TUI (saves RAM vs Electron Desktop)."""
+    tui_launcher = shutil.which("omarchy-launch-tui") or "/usr/share/omarchy/bin/omarchy-launch-tui"
+    term_exec = shutil.which("xdg-terminal-exec")
+    safe_title = re.sub(r"[\r\n\t]+", " ", str(title or "Hermes TUI")).strip()[:64] or "Hermes TUI"
+    if tui_launcher and Path(tui_launcher).is_file():
+        cmd = [tui_launcher, "--app-id=org.omarchy.hermes-tui", f"--title={safe_title}", *inner_cmd]
+    elif term_exec:
+        cmd = [term_exec, *inner_cmd]
+    else:
+        return {"ok": False, "error": "no terminal launcher (omarchy-launch-tui / xdg-terminal-exec)"}
+    try:
+        subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return {"ok": True, "mode": "tui", "cmd": cmd[:4]}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 def open_hermes_session(session_id: str) -> dict:
     sid = str(session_id or "").strip()
     if not sid or not re.match(r"^[A-Za-z0-9._:-]+$", sid):
         return {"ok": False, "error": "invalid session id"}
-    uri = f"hermes://open/{sid}"
-    opener = shutil.which("xdg-open")
-    cmd = [opener, uri] if opener else ["hermes-desktop", uri]
-    try:
-        subprocess.Popen(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        return {"ok": True, "uri": uri, "sessionId": sid}
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    hermes_bin = Path.home() / ".local" / "bin" / "hermes"
+    exe = str(hermes_bin) if hermes_bin.is_file() else (shutil.which("hermes") or "hermes")
+    return _launch_tui(
+        f"Hermes · {sid[:18]}",
+        [exe, "chat", "--tui", "--resume", sid],
+    )
 
 
 def open_hermes_reply(uid: str, title: str, session_id: str = "", status: str = "") -> dict:
-    """Open a fresh interactive Hermes Desktop chat pre-filled with the task context (avoids read-only cron sessions)."""
-    params = urllib.parse.urlencode({
-        "uid": str(uid or "").strip(),
-        "title": str(title or "").strip()[:140],
-        "sid": str(session_id or "").strip(),
-        "status": str(status or "").strip()[:160],
-    })
-    uri = f"hermes://open/task-reply?{params}"
-    opener = shutil.which("xdg-open")
-    cmd = [opener, uri] if opener else ["hermes-desktop", uri]
+    """Open a fresh interactive Hermes TUI chat seeded with the CalDAV task context (no Electron RAM)."""
+    uid_clean = str(uid or "").strip()
+    title_clean = str(title or "").strip()[:140]
+    sid_clean = str(session_id or "").strip()
+    status_clean = str(status or "").strip()[:200]
+
+    prompt_lines = [
+        f"Kontekst zadania CalDAV: {title_clean or uid_clean}",
+        f"- UID: {uid_clean}",
+    ]
+    if status_clean:
+        prompt_lines.append(f"- Ostatni status agenta: {status_clean}")
+    if sid_clean:
+        prompt_lines.append(f"- Poprzednia sesja cron/agent: {sid_clean}")
+    prompt_lines.append(
+        "Wczytaj pełny opis tego zadania przez `caldav-tasks` (i ewentualny szkic w ~/truth/queue/proposals/), "
+        "podsumuj krótko w 3 punktach co już jest gotowe i jakich informacji/decyzji potrzebujesz ode mnie, "
+        "a potem poczekaj na moją odpowiedź."
+    )
+
+    prompt_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "olo-tasks-tui"
+    prompt_dir.mkdir(parents=True, exist_ok=True)
+    safe_uid = re.sub(r"[^A-Za-z0-9._-]", "_", uid_clean or "task")[:48]
+    prompt_file = prompt_dir / f"reply-{safe_uid}-{int(time.time())}.txt"
+    prompt_file.write_text("\n".join(prompt_lines) + "\n", encoding="utf-8")
     try:
-        subprocess.Popen(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        return {"ok": True, "uri": uri}
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+        os.chmod(prompt_file, 0o600)
+    except OSError:
+        pass
+
+    hermes_bin = Path.home() / ".local" / "bin" / "hermes"
+    exe = str(hermes_bin) if hermes_bin.is_file() else (shutil.which("hermes") or "hermes")
+    return _launch_tui(
+        f"Hermes · {title_clean[:36] or safe_uid}",
+        [exe, "chat", "--tui", "--query-file", str(prompt_file)],
+    )
 
 
 def trigger_drain_now(job_id: str = "85d17550c1e6") -> bool:
